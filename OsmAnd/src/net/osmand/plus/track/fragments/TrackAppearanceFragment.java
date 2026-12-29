@@ -11,6 +11,7 @@ import static net.osmand.shared.gpx.GpxParameter.COLOR;
 import static net.osmand.shared.gpx.GpxParameter.COLORING_TYPE;
 import static net.osmand.shared.gpx.GpxParameter.COLOR_PALETTE;
 import static net.osmand.shared.gpx.GpxParameter.ELEVATION_METERS;
+import static net.osmand.shared.gpx.GpxParameter.LINE_STYLE;
 import static net.osmand.shared.gpx.GpxParameter.SHOW_ARROWS;
 import static net.osmand.shared.gpx.GpxParameter.SHOW_START_FINISH;
 import static net.osmand.shared.gpx.GpxParameter.SPLIT_INTERVAL;
@@ -68,6 +69,7 @@ import net.osmand.plus.track.cards.ShowStartFinishCard;
 import net.osmand.plus.track.cards.SplitIntervalCard;
 import net.osmand.plus.track.cards.Track3DCard;
 import net.osmand.plus.track.fragments.controller.TrackColorController;
+import net.osmand.plus.track.fragments.controller.TrackLineStyleController;
 import net.osmand.plus.track.fragments.controller.TrackWidthController;
 import net.osmand.plus.track.fragments.controller.TrackWidthController.ITrackWidthSelectedListener;
 import net.osmand.plus.track.helpers.GpxAppearanceHelper;
@@ -86,6 +88,7 @@ import net.osmand.shared.gpx.GpxDbHelper;
 import net.osmand.shared.gpx.GpxDbHelper.GpxDataItemCallback;
 import net.osmand.shared.gpx.GpxFile;
 import net.osmand.shared.io.KFile;
+import net.osmand.shared.gpx.enums.GpxLineStyleType;
 import net.osmand.shared.palette.domain.PaletteConstants;
 import net.osmand.shared.palette.domain.PaletteItem;
 import net.osmand.shared.routing.ColoringType;
@@ -122,6 +125,8 @@ public class TrackAppearanceFragment extends ContextMenuScrollFragment implement
 	private View controlButtons;
 	private View view;
 	private Track3DCard track3DCard;
+	private MultiStateCard colorCard;
+	private HeadedContentCard lineStyleCard;
 
 	@Override
 	public int getMainLayoutId() {
@@ -216,11 +221,6 @@ public class TrackAppearanceFragment extends ContextMenuScrollFragment implement
 				trackDrawInfo = new TrackDrawInfo(app, gpxFile, gpxDataItem);
 			}
 		}
-		requireMyActivity().getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-			public void handleOnBackPressed() {
-				dismiss();
-			}
-		});
 	}
 
 	private void restoreSelectedGpxFile(String gpxFilePath, boolean isCurrentRecording) {
@@ -294,17 +294,6 @@ public class TrackAppearanceFragment extends ContextMenuScrollFragment implement
 	}
 
 	@Override
-	protected void setupControlButtons(@NonNull View view) {
-		if (isPortrait()) {
-			super.setupControlButtons(view);
-		} else {
-			View mapHudControls = view.findViewById(R.id.map_hud_controls);
-			AndroidUiHelper.updateVisibility(mapHudControls, false);
-			setupMapRulerWidget(view, requireMapActivity().getMapLayers());
-		}
-	}
-
-	@Override
 	public boolean shouldShowMapControls(int menuState) {
 		return menuState == MenuState.HEADER_ONLY
 				|| menuState == MenuState.HALF_SCREEN
@@ -312,17 +301,8 @@ public class TrackAppearanceFragment extends ContextMenuScrollFragment implement
 	}
 
 	@Override
-	public void updateMapControlsPos(@NonNull ContextMenuFragment fragment, int y, boolean animated) {
-		if (isPortrait()) {
-			super.updateMapControlsPos(fragment, y, animated);
-		} else {
-			View mainView = getMainView();
-			View mapBottomHudButtons = getMapBottomHudButtons();
-			if (mainView != null && mapBottomHudButtons != null) {
-				int bottomPadding = getResources().getDimensionPixelSize(R.dimen.map_button_margin);
-				AndroidUtils.setPadding(mapBottomHudButtons, mainView.getWidth(), 0, 0, bottomPadding);
-			}
-		}
+	protected boolean hasMapControlsBesideMenuInLandscape() {
+		return true;
 	}
 
 	@Override
@@ -345,6 +325,11 @@ public class TrackAppearanceFragment extends ContextMenuScrollFragment implement
 		if (!(fragment instanceof TrackMenuFragment)) {
 			adjustMapPosition(getHeight());
 		}
+		requireMyActivity().getOnBackPressedDispatcher().addCallback(getViewLifecycleOwner(), new OnBackPressedCallback(true) {
+			public void handleOnBackPressed() {
+				dismiss();
+			}
+		});
 	}
 
 	@Override
@@ -424,6 +409,9 @@ public class TrackAppearanceFragment extends ContextMenuScrollFragment implement
 			} else if (card instanceof DirectionArrowsCard) {
 				refreshMap();
 				updateAppearanceIcon();
+			} else if (card instanceof Track3DCard) {
+				updateLineStyleDependentCards();
+				refreshMap();
 			} else {
 				refreshMap();
 			}
@@ -467,6 +455,9 @@ public class TrackAppearanceFragment extends ContextMenuScrollFragment implement
 			saveButton.setEnabled(isAvailableInSubscription(app, coloringStyle));
 			updateColorItems();
 			updateGradientPalette(coloringStyle);
+			if (lineStyleCard != null) {
+				lineStyleCard.update();
+			}
 		}
 	}
 
@@ -703,6 +694,7 @@ public class TrackAppearanceFragment extends ContextMenuScrollFragment implement
 			settings.CURRENT_TRACK_ROUTE_INFO_ATTRIBUTE.set(trackDrawInfo.getRouteInfoAttribute());
 			settings.CURRENT_TRACK_WIDTH.set(trackDrawInfo.getWidth());
 			settings.CURRENT_TRACK_SHOW_ARROWS.set(trackDrawInfo.isShowArrows());
+			settings.CURRENT_TRACK_LINE_STYLE.set(trackDrawInfo.getLineStyleType().getTypeName());
 			settings.CURRENT_TRACK_SHOW_START_FINISH.set(trackDrawInfo.isShowStartFinish());
 			settings.CURRENT_TRACK_3D_VISUALIZATION_TYPE.set(trackDrawInfo.getTrackVisualizationType().getTypeName());
 			settings.CURRENT_TRACK_3D_WALL_COLORING_TYPE.set(trackDrawInfo.getTrackWallColorType().getTypeName());
@@ -714,6 +706,7 @@ public class TrackAppearanceFragment extends ContextMenuScrollFragment implement
 			gpxDataItem.setParameter(COLOR, trackDrawInfo.getColor());
 			gpxDataItem.setParameter(WIDTH, trackDrawInfo.getWidth());
 			gpxDataItem.setParameter(SHOW_ARROWS, trackDrawInfo.isShowArrows());
+			gpxDataItem.setParameter(LINE_STYLE, trackDrawInfo.getLineStyleType().getTypeName());
 			gpxDataItem.setParameter(SHOW_START_FINISH, trackDrawInfo.isShowStartFinish());
 			gpxDataItem.setParameter(SPLIT_TYPE, GpxSplitType.getSplitTypeByTypeId(trackDrawInfo.getSplitType()).getType());
 			gpxDataItem.setParameter(SPLIT_INTERVAL, trackDrawInfo.getSplitInterval());
@@ -796,12 +789,19 @@ public class TrackAppearanceFragment extends ContextMenuScrollFragment implement
 			inflate(R.layout.list_item_divider_basic, container, true);
 
 			TrackColorController trackColorController = getColorCardController();
-			addCard(container, new MultiStateCard(mapActivity, trackColorController));
+			colorCard = new MultiStateCard(mapActivity, trackColorController);
+			addCard(container, colorCard);
 
 			inflate(R.layout.list_item_divider_basic, container, true);
 
 			TrackWidthController trackWidthController = getWidthCardController();
 			addCard(container, new HeadedContentCard(mapActivity, trackWidthController));
+
+			inflate(R.layout.list_item_divider_basic, container, true);
+
+			TrackLineStyleController lineStyleController = getLineStyleCardController();
+			lineStyleCard = new HeadedContentCard(mapActivity, lineStyleController);
+			addCard(container, lineStyleCard);
 
 			inflate(R.layout.list_item_divider_basic, container, true);
 
@@ -832,6 +832,26 @@ public class TrackAppearanceFragment extends ContextMenuScrollFragment implement
 			}
 		};
 		return TrackWidthController.getInstance(app, trackDrawInfo, onNeedScrollListener, this);
+	}
+
+	private TrackLineStyleController getLineStyleCardController() {
+		return new TrackLineStyleController(app, trackDrawInfo, this::onTrackLineStyleSelected);
+	}
+
+	private void onTrackLineStyleSelected(@NonNull GpxLineStyleType style) {
+		if (colorCard != null) {
+			colorCard.update();
+		}
+		refreshMap();
+	}
+
+	private void updateLineStyleDependentCards() {
+		if (lineStyleCard != null) {
+			lineStyleCard.update();
+		}
+		if (colorCard != null) {
+			colorCard.update();
+		}
 	}
 
 	public List<GpxDisplayGroup> getGpxDisplayGroups() {
@@ -923,5 +943,10 @@ public class TrackAppearanceFragment extends ContextMenuScrollFragment implement
 
 	public interface OnNeedScrollListener {
 		void onVerticalScrollNeeded(int y);
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "track_appearance";
 	}
 }

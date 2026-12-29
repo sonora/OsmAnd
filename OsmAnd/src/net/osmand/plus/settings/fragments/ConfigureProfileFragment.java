@@ -183,22 +183,13 @@ public class ConfigureProfileFragment extends BaseSettingsFragment implements Co
 	}
 
 	private void restoreCustomModeFromFile(@NonNull File file) {
-		app.getFileSettingsHelper().collectSettings(file, "", 1, (succeed, empty, items) -> {
-			if (succeed) {
-				for (SettingsItem item : items) {
-					item.setShouldReplace(true);
-				}
-				importBackupSettingsItems(file, items);
-			}
-		});
-	}
-
-	private void importBackupSettingsItems(File file, List<SettingsItem> items) {
-		app.getFileSettingsHelper().importSettings(file, items, "", 1, new ImportListener() {
+		app.getFileSettingsHelper().restoreProfileSettings(file, new ImportListener() {
 			@Override
 			public void onImportFinished(boolean succeed, boolean needRestart, @NonNull List<SettingsItem> items) {
-				app.showToastMessage(R.string.profile_prefs_reset_successful);
-				updateCopiedOrResetPrefs();
+				if (succeed) {
+					app.showToastMessage(R.string.profile_prefs_reset_successful);
+					updateCopiedOrResetPrefs();
+				}
 			}
 		});
 	}
@@ -493,5 +484,10 @@ public class ConfigureProfileFragment extends BaseSettingsFragment implements Co
 				app.showShortToastMessage(R.string.profile_alert_cant_delete_base);
 			}
 		}
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "configure_profile";
 	}
 }

@@ -192,11 +192,17 @@ public class TravelObfHelper implements TravelHelper {
 		Set<String> routeIds = new HashSet<>();
 
 		SearchRequest<BinaryMapDataObject> mapRequest = BinaryMapIndexReader.buildSearchRequest(0, 0, 0, 0,
-				ROUTES_ON_LINE_ZOOM, getRoutesSearchFilter(filter), getRoutesResultMatcher(routeIds, ll));
+				ROUTES_ON_LINE_ZOOM, getRoutesSearchFilter(filter), getRoutesResultMatcher(routeIds, ll, filter));
 		mapRequest.setBBoxRadius(ll.getLatitude(), ll.getLongitude(), ROUTES_ON_LINE_RADIUS);
 
 		if (!Algorithms.isEmpty(filter.typeFilter)) {
 			for (AmenityIndexRepository repo : getTravelGpxRepositories()) {
+				// searchMapIndex() opens a second file handle for the POI section on its first call,
+				// so without this every installed map is opened when a route is first tapped, even
+				// one on another continent. This runs on the main thread inside the tap handler.
+				if (!repo.isMapSectionIntersects(mapRequest)) {
+					continue;
+				}
 				repo.searchMapIndex(mapRequest);
 			}
 			if (!routeIds.isEmpty()) {
@@ -237,14 +243,16 @@ public class TravelObfHelper implements TravelHelper {
 
 	@NonNull
 	private ResultMatcher<BinaryMapDataObject> getRoutesResultMatcher(@NonNull Set<String> routeIds,
-	                                                                  @NonNull LatLon pointLatLon) {
+	                                                                  @NonNull LatLon pointLatLon,
+	                                                                  @NonNull NetworkRouteSelectorFilter filter) {
 		return new ResultMatcher<>() {
 			@Override
 			public boolean publish(BinaryMapDataObject object) {
 				if (object.getPointsLength() > 1 && !TravelObfGpxFileReader.isDeletedBinaryMapDataObject(object)) {
 					String routeIdPrefixed = object.getTagValue(ROUTE_ID);
 					if (ObfConstants.getOsmIdFromPrefixedRouteId(routeIdPrefixed) > 0
-							&& matchByDistance(object, pointLatLon)) {
+							&& matchByDistance(object, pointLatLon)
+							&& (filter.objectFilter == null || filter.objectFilter.test(object))) {
 						routeIds.add(routeIdPrefixed);
 					}
 				}
@@ -710,10 +718,11 @@ public class TravelObfHelper implements TravelHelper {
 			String parentLang = header.startsWith("en:") ? "en" : lang;
 			header = WikivoyageUtils.getTitleWithoutPrefix(header);
 			TravelArticle parentArticle = getParentArticleByTitle(header, parentLang);
+			navMap.put(header, new ArrayList<>());
 			if (parentArticle == null) {
+				// the level is in a travel guide that is not downloaded: keep it, without children
 				continue;
 			}
-			navMap.put(header, new ArrayList<>());
 			String[] isParentOf = parentArticle.isParentOf.split(";");
 			for (String childTitle : isParentOf) {
 				if (!childTitle.isEmpty()) {
@@ -868,34 +877,46 @@ public class TravelObfHelper implements TravelHelper {
 			if (articleId.file != null && !articleId.file.equals(repo.getFile()) && !isDbArticle) {
 				continue;
 			}
-			SearchRequest<Amenity> req = BinaryMapIndexReader.buildSearchPoiRequest(0, 0,
-					Algorithms.emptyIfNull(articleId.title), 0, Integer.MAX_VALUE, 0, Integer.MAX_VALUE,
-					getSearchFilter(ROUTE_ARTICLE), new ResultMatcher<Amenity>() {
-						boolean done;
+			ResultMatcher<Amenity> matcher = new ResultMatcher<Amenity>() {
+				boolean done;
 
-						@Override
-						public boolean publish(Amenity amenity) {
-							if (Algorithms.stringsEqual(articleId.routeId,
-									Algorithms.emptyIfNull(amenity.getTagContent(Amenity.ROUTE_ID))) || isDbArticle) {
-								amenities.add(amenity);
-								done = true;
-							}
-							return false;
-						}
-
-						@Override
-						public boolean isCancelled() {
-							return done;
-						}
-					}, null);
-
-			if (!Double.isNaN(articleId.lat)) {
-				req.setBBoxRadius(articleId.lat, articleId.lon, ARTICLE_SEARCH_RADIUS);
-				if (!Algorithms.isEmpty(articleId.title)) {
-					repo.searchPoiByName(req);
-				} else {
-					repo.searchPoi(req);
+				@Override
+				public boolean publish(Amenity amenity) {
+					if (Algorithms.stringsEqual(articleId.routeId,
+							Algorithms.emptyIfNull(amenity.getTagContent(Amenity.ROUTE_ID))) || isDbArticle) {
+						amenities.add(amenity);
+						done = true;
+					}
+					return false;
 				}
+
+				@Override
+				public boolean isCancelled() {
+					return done;
+				}
+			};
+			boolean hasLocation = !Double.isNaN(articleId.lat);
+			boolean searchByRouteId = !isDbArticle && Algorithms.isEmpty(articleId.title)
+					&& !Algorithms.isEmpty(articleId.routeId);
+			String searchName = searchByRouteId ? articleId.routeId : Algorithms.emptyIfNull(articleId.title);
+			SearchRequest<Amenity> req = BinaryMapIndexReader.buildSearchPoiRequest(0, 0, searchName,
+					0, Integer.MAX_VALUE, 0, Integer.MAX_VALUE, getSearchFilter(ROUTE_ARTICLE), matcher, null);
+			if (hasLocation) {
+				req.setBBoxRadius(articleId.lat, articleId.lon, ARTICLE_SEARCH_RADIUS);
+			}
+			if (searchByRouteId) {
+				// route_id is in the POI name index: a spatial scan of ARTICLE_SEARCH_RADIUS decodes thousands
+				// of articles (hundreds of MB) while holding the repository lock
+				repo.searchPoiByName(req);
+				if (amenities.isEmpty() && hasLocation) {
+					// travel files without the route_id name index
+					SearchRequest<Amenity> nearbyReq = BinaryMapIndexReader.buildSearchPoiRequest(0, 0, "",
+							0, Integer.MAX_VALUE, 0, Integer.MAX_VALUE, getSearchFilter(ROUTE_ARTICLE), matcher, null);
+					nearbyReq.setBBoxRadius(articleId.lat, articleId.lon, SAVED_ARTICLE_SEARCH_RADIUS);
+					repo.searchPoi(nearbyReq);
+				}
+			} else if (hasLocation && !Algorithms.isEmpty(articleId.title)) {
+				repo.searchPoiByName(req);
 			} else {
 				repo.searchPoi(req);
 			}

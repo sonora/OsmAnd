@@ -19,6 +19,7 @@ import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
 import androidx.fragment.app.FragmentManager;
 
+import net.osmand.data.FavouritePoint;
 import net.osmand.plus.OsmandApplication;
 import net.osmand.plus.R;
 import net.osmand.plus.activities.MapActivity;
@@ -39,6 +40,7 @@ import net.osmand.plus.myplaces.favorites.FavoriteGroup;
 import net.osmand.plus.myplaces.favorites.FavouritesHelper;
 import net.osmand.plus.myplaces.favorites.dialogs.share.ShareFavoritesController;
 import net.osmand.plus.myplaces.favorites.dialogs.share.ShareFavoritesController.ShareHandlingResult;
+import net.osmand.plus.settings.enums.FavoriteListSortMode;
 import net.osmand.plus.track.SelectTrackTabsFragment;
 import net.osmand.plus.track.helpers.GpxUiHelper;
 import net.osmand.plus.track.helpers.save.SaveGpxHelper;
@@ -272,6 +274,14 @@ public class FavoriteOptionsDialogFragment extends MenuBottomSheetDialogFragment
 					})
 					.create();
 			items.add(addToTrackGroupItem);
+
+			BaseBottomSheetItem addToNavigationItem = new SimpleBottomSheetItem.Builder()
+					.setIcon(getContentIcon(R.drawable.ic_action_navigation_outlined))
+					.setTitle(getString(R.string.add_to_navigation))
+					.setLayoutId(R.layout.bottom_sheet_item_simple)
+					.setOnClickListener(view -> addToNavigation())
+					.create();
+			items.add(addToNavigationItem);
 		}
 		items.add(new DividerHalfItem(getContext()));
 
@@ -324,6 +334,31 @@ public class FavoriteOptionsDialogFragment extends MenuBottomSheetDialogFragment
 			fragment.shareFavorites(subtreeGroups, folderPath);
 		}
 		dismiss();
+	}
+
+	private void addToNavigation() {
+		BaseFavoriteListFragment fragment = getFavoriteListFragment();
+		if (fragment == null || folder == null) return;
+
+		List<FavouritePoint> points = new ArrayList<>();
+		collectPointsInListOrder(folder, points);
+		FavoriteMenu.addToNavigation(requireActivity(), points, fragment);
+		dismiss();
+	}
+
+	private void collectPointsInListOrder(@NonNull FavoriteFolder folder, @NonNull List<FavouritePoint> result) {
+		FavoriteListSortMode sortMode = app.getFavoriteSortModesHelper().requireSortMode(folder.getFullPath());
+		FavoriteComparator comparator = new FavoriteComparator(sortMode, app);
+		if (!folder.isRoot()) {
+			List<FavoriteFolder> subFolders = new ArrayList<>(folder.getSubFolders());
+			subFolders.sort(comparator);
+			for (FavoriteFolder subFolder : subFolders) {
+				collectPointsInListOrder(subFolder, result);
+			}
+		}
+		List<FavouritePoint> points = new ArrayList<>(folder.getExactPoints());
+		points.sort(comparator);
+		result.addAll(points);
 	}
 
 	@NonNull
@@ -420,7 +455,7 @@ public class FavoriteOptionsDialogFragment extends MenuBottomSheetDialogFragment
 			return true;
 		}
 		if (!FavoriteFolderPath.isValidSegment(newSegment)) {
-			app.showShortToastMessage(R.string.favorite_folder_invalid_name);
+			app.showShortToastMessage(R.string.favorite_folder_invalid_name, FavoriteFolderPath.SUBFOLDER_PLACEHOLDER);
 			return false;
 		}
 		String parentPath = FavoriteFolderPath.parentPath(folderPath);

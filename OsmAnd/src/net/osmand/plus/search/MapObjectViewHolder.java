@@ -99,10 +99,13 @@ public class MapObjectViewHolder extends RecyclerView.ViewHolder {
 				mapReaderResource = item.getSearchResult().file;
 			}
 			if (mapReaderResource != null) {
-				addressText = FileNameTranslationHelper.getFileNameWithRegion(app, mapReaderResource.getFile().getName());
+				addressText = getRegionName(mapReaderResource);
 			} else if (item.getSearchResult().relatedObject instanceof City relatedCity &&
-					relatedCity.getReferenceFile() instanceof BinaryMapIndexReader relatedMapReaderResource) {
-				addressText = String.format("%s, %s", relatedCity.getName(), FileNameTranslationHelper.getFileNameWithRegion(app, relatedMapReaderResource.getFile().getName()));
+					relatedCity.getReferenceFile() instanceof BinaryMapIndexReader relatedMapReaderResource &&
+					relatedMapReaderResource == item.getSearchResult().file) {
+				addressText = String.format("%s, %s", relatedCity.getName(), getRegionName(relatedMapReaderResource));
+			} else if (item.getSearchResult().file != null) {
+				addressText = getRegionName(item.getSearchResult().file);
 			}
 		} else if (mapObject instanceof Street street) {
 			StringBuilder streetAddressBuilder = new StringBuilder();
@@ -143,7 +146,7 @@ public class MapObjectViewHolder extends RecyclerView.ViewHolder {
 				case VILLAGE -> app.getString(R.string.city_type_village);
 				case SUBURB -> app.getString(R.string.city_type_suburb);
 				case TOWN -> app.getString(R.string.city_type_town);
-				case BOUNDARY -> app.getString(R.string.poi_boundary_stone);
+				case BOUNDARY -> app.getString(R.string.city_type_boundary);
 				case POSTCODE -> app.getString(R.string.postcode);
 				case HAMLET -> app.getString(R.string.city_type_hamlet);
 				case NEIGHBOURHOOD -> app.getString(R.string.city_type_neighbourhood);
@@ -157,6 +160,13 @@ public class MapObjectViewHolder extends RecyclerView.ViewHolder {
 			return app.getString(R.string.search_address_building);
 		}
 		return null;
+	}
+
+	@Nullable
+	private String getRegionName(@NonNull BinaryMapIndexReader reader) {
+		// "Italy_campania_europe_2.obf" -> "Campania, Italy": region lookup needs the name without the version
+		String fileName = Algorithms.removeFileVersionSuffix(reader.getFile().getName());
+		return FileNameTranslationHelper.getFileName(app, app.getResourceManager().getOsmandRegions(), fileName, ", ", true, true);
 	}
 
 	private void bindImage(@NonNull QuickSearchListItem item, MapObject mapObject) {

@@ -69,6 +69,8 @@ import androidx.core.view.ViewCompat;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
 import androidx.fragment.app.FragmentManager;
+import androidx.lifecycle.Lifecycle;
+import androidx.lifecycle.LifecycleOwner;
 
 import net.osmand.PlatformUtil;
 import net.osmand.osm.OsmRouteType;
@@ -94,10 +96,14 @@ import java.nio.ByteBuffer;
 import java.text.MessageFormat;
 import java.util.*;
 import java.util.Map.Entry;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class AndroidUtils {
+
+	// resource ids do not change within a process
+	private static final Map<String, Integer> DRAWABLE_IDS = new ConcurrentHashMap<>();
 
 	private static final Log LOG = PlatformUtil.getLog(AndroidUtils.class);
 
@@ -306,6 +312,11 @@ public class AndroidUtils {
 			LOG.error(e);
 			getApp(context).showToastMessage(R.string.no_activity_for_intent);
 			return false;
+		} catch (SecurityException e) {
+			// e.g. a saved content:// link whose read grant the app no longer holds
+			LOG.error(e);
+			getApp(context).showToastMessage(R.string.shared_string_unexpected_error);
+			return false;
 		}
 	}
 
@@ -335,6 +346,10 @@ public class AndroidUtils {
 
 	public static boolean isActivityNotDestroyed(@Nullable Activity activity) {
 		return activity != null && !activity.isFinishing() && !activity.isDestroyed();
+	}
+
+	public static boolean isStateAtLeast(@Nullable LifecycleOwner owner, @NonNull Lifecycle.State state) {
+		return owner != null && owner.getLifecycle().getCurrentState().isAtLeast(state);
 	}
 
 	public static boolean isFragmentCanBeAdded(@NonNull FragmentManager manager, @Nullable String tag) {
@@ -653,8 +668,7 @@ public class AndroidUtils {
 		return width;
 	}
 
-	public static void setTruncatedText(OutlinedTextContainer textView, String text) {
-		Paint paint = new Paint();
+	public static void setTruncatedText(OutlinedTextContainer textView, String text, Paint paint) {
 		paint.setTextSize(textView.getTextSize());
 		float textWidth = paint.measureText(text);
 		int viewWidth = textView.getWidth();
@@ -789,10 +803,19 @@ public class AndroidUtils {
 	}
 
 	public static int getDrawableId(@NonNull Context context, String id) {
-		if (!Algorithms.isEmpty(id)) {
-			return context.getResources().getIdentifier(id, "drawable", context.getPackageName());
+		if (Algorithms.isEmpty(id)) {
+			return 0;
 		}
-		return 0;
+		Integer cached = DRAWABLE_IDS.get(id);
+		if (cached != null) {
+			return cached;
+		}
+		// getIdentifier() starts with Integer.parseInt(name) and swallows the NumberFormatException
+		// it throws for every non-numeric name, so it must not run per frame: MapButton.update()
+		// asks for the profile icon name on every map draw.
+		int identifier = context.getResources().getIdentifier(id, "drawable", context.getPackageName());
+		DRAWABLE_IDS.put(id, identifier);
+		return identifier;
 	}
 
 	public static int getStatusBarHeight(@NonNull Context ctx) {

@@ -24,6 +24,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.AsyncTask;
+import android.text.Layout;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
@@ -34,6 +35,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.View.OnClickListener;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -56,6 +58,7 @@ import net.osmand.core.jni.ZoomLevel;
 import net.osmand.data.Amenity;
 import net.osmand.data.LatLon;
 import net.osmand.data.PointDescription;
+import net.osmand.data.TransportStopMatcher;
 import net.osmand.osm.PoiCategory;
 import net.osmand.osm.PoiType;
 import net.osmand.plus.OsmAndTaskManager;
@@ -74,7 +77,6 @@ import net.osmand.plus.mapcontextmenu.SearchByRouteIdTask.SearchType;
 import net.osmand.plus.mapcontextmenu.builders.MenuRowBuilder;
 import net.osmand.plus.mapcontextmenu.builders.rows.PoiAdditionalMultiValueDialogController;
 import net.osmand.plus.mapcontextmenu.controllers.AmenityMenuController;
-import net.osmand.plus.mapcontextmenu.controllers.TransportStopController;
 import net.osmand.plus.mapcontextmenu.gallery.GalleryRowBuilder;
 import net.osmand.plus.gallery.online.OnlinePhotosRowController;
 import net.osmand.plus.mapcontextmenu.other.MenuObject;
@@ -743,7 +745,7 @@ public class MenuBuilder {
 		}
 		if (showNearbyTransportRoutes()) {
 			CollapsableView collapsableView = getCollapsableTransportStopRoutesView(view.getContext(), false, true);
-			String routesWithingDistance = app.getString(R.string.transport_nearby_routes_within) + " " + OsmAndFormatter.getFormattedDistance(TransportStopController.SHOW_STOPS_RADIUS_METERS_UI, app);
+			String routesWithingDistance = app.getString(R.string.transport_nearby_routes_within) + " " + OsmAndFormatter.getFormattedDistance(TransportStopMatcher.SHOW_STOPS_RADIUS_METERS, app);
 			buildRow(view, new BuildRowAttrs.Builder().setText(routesWithingDistance)
 					.setCollapsable(collapsableView != null).setCollapsableView(collapsableView)
 					.setMatchWithDivider(true).build());
@@ -879,7 +881,7 @@ public class MenuBuilder {
 		textView.setTypeface(DEFAULT);
 		textView.setTextSize(16);
 		textView.setTextColor(ColorUtilities.getPrimaryTextColor(app, !light));
-		textView.setText(text);
+		textView.setText(attrs.isNumber() && text != null ? OsmAndFormatter.formatPhoneNumber(view.getContext(), text) : text);
 
 		int linkTextColor = ContextCompat.getColor(view.getContext(), light ? R.color.active_color_primary_light : R.color.active_color_primary_dark);
 
@@ -997,6 +999,8 @@ public class MenuBuilder {
 
 	public View buildDescriptionRow(View view, String description, @Nullable View.OnClickListener onClickListener, @Nullable String buttonText) {
 		String descriptionLabel = app.getString(R.string.shared_string_description);
+		// the dialog shows a plain text description as it is in the row
+		boolean hideReadFullIfFits = onClickListener == null && !Algorithms.isHtmlText(description);
 		if (onClickListener == null) {
 			onClickListener = v -> showDescriptionDialog(view.getContext(), description, descriptionLabel);
 		}
@@ -1054,7 +1058,8 @@ public class MenuBuilder {
 		textView.setTypeface(DEFAULT);
 		textView.setTextSize(16);
 		textView.setTextColor(ColorUtilities.getPrimaryTextColor(app, !light));
-		textView.setText(WikiArticleHelper.getPartialContent(description));
+		textView.setText(Algorithms.isHtmlText(description)
+				? WikiArticleHelper.getPartialContent(description) : description.trim());
 
 		if (customization.isFeatureEnabled(CONTEXT_MENU_LINKS_ID) && Linkify.addLinks(textView, Linkify.ALL)) {
 			textView.setMovementMethod(null);
@@ -1073,7 +1078,10 @@ public class MenuBuilder {
 		if (buttonText == null) {
 			buttonText = app.getString(R.string.context_menu_read_full);
 		}
-		buildReadFullButton(llText, buttonText, onClickListener);
+		View readFullButton = buildReadFullButton(llText, buttonText, onClickListener);
+		if (hideReadFullIfFits) {
+			hideIfTextFits(textView, readFullButton);
+		}
 
 		if (onClickListener != null) {
 			ll.setOnClickListener(onClickListener);
@@ -1092,7 +1100,8 @@ public class MenuBuilder {
 		}
 		ArrayList<String> values = collectMultiValues(text, "[,;]");
 		if (values.size() > 1) {
-			PoiAdditionalMultiValueDialogController.showDialog(mapActivity, title, values, this::openPhoneNumber);
+			PoiAdditionalMultiValueDialogController.showDialog(mapActivity, title, values,
+					OsmAndFormatter::formatPhoneNumber, this::openPhoneNumber);
 		} else if (values.size() == 1) {
 			openPhoneNumber(view.getContext(), values.get(0));
 		}
@@ -1243,7 +1252,22 @@ public class MenuBuilder {
 		return child != null && DIVIDER_ROW_KEY.equals(child.getTag());
 	}
 
-	protected void buildReadFullButton(LinearLayout container, String btnText, View.OnClickListener onClickListener) {
+	private static void hideIfTextFits(@NonNull TextView textView, @NonNull View viewToHide) {
+		textView.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+			@Override
+			public boolean onPreDraw() {
+				textView.getViewTreeObserver().removeOnPreDrawListener(this);
+				Layout layout = textView.getLayout();
+				if (layout != null && layout.getEllipsisCount(layout.getLineCount() - 1) == 0) {
+					viewToHide.setVisibility(View.GONE);
+					return false;
+				}
+				return true;
+			}
+		});
+	}
+
+	protected View buildReadFullButton(LinearLayout container, String btnText, View.OnClickListener onClickListener) {
 		Context ctx = container.getContext();
 		boolean light = isLightContent();
 
@@ -1275,6 +1299,7 @@ public class MenuBuilder {
 		AndroidUtils.setCompoundDrawablesWithIntrinsicBounds(button, drawable, null, null, null);
 		button.setCompoundDrawablePadding(dpToPx(8f));
 		container.addView(button);
+		return button;
 	}
 
 	protected void buildDateRow(@NonNull View view, @NonNull String textPrefix, long timestamp) {

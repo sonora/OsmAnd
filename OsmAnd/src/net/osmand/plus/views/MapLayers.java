@@ -25,6 +25,7 @@ import net.osmand.plus.activities.MapActivity;
 import net.osmand.plus.measurementtool.MeasurementToolLayer;
 import net.osmand.plus.plugins.PluginsHelper;
 import net.osmand.plus.plugins.rastermaps.OsmandRasterMapsPlugin;
+import net.osmand.plus.plugins.srtm.SRTMPlugin;
 import net.osmand.plus.poi.PoiFiltersHelper;
 import net.osmand.plus.poi.PoiUIFilter;
 import net.osmand.plus.render.RenderingIcons;
@@ -217,6 +218,8 @@ public class MapLayers {
 			MapRendererView mapRenderer = mapView.getMapRenderer();
 			if (mapRenderer != null) {
 				gpxLayer.setInvalidated(true);
+				// The track layer rebuilds its 3D lines only on a map refresh
+				mapView.refreshMap();
 				mapRenderer.requestRender();
 			}
 		});
@@ -224,6 +227,10 @@ public class MapLayers {
 
 		paletteRepositoryListener = event -> {
 			gpxLayer.onPaletteChanged(event);
+			SRTMPlugin srtmPlugin = PluginsHelper.getPlugin(SRTMPlugin.class);
+			if (srtmPlugin != null) {
+				srtmPlugin.onPaletteChanged(event);
+			}
 			mapView.refreshMap();
 		};
 		app.getPaletteRepository().addListener(paletteRepositoryListener);
@@ -346,6 +353,7 @@ public class MapLayers {
 		builder.setView(listView)
 				.setTitle(R.string.show_poi_over_map)
 				.setPositiveButton(R.string.shared_string_ok, (dialog, which) -> {
+					mapActivity.getFragmentsHelper().closeQuickSearch();
 					for (int i = 0; i < listAdapter.getCount(); i++) {
 						ContextMenuItem item = listAdapter.getItem(i);
 						PoiUIFilter filter = list.get(i);
@@ -408,6 +416,7 @@ public class MapLayers {
 				if (filter.isStandardFilter()) {
 					filter.removeUnsavedFilterByName();
 				}
+				mapActivity.getFragmentsHelper().closeQuickSearch();
 				poiFilters.clearGeneralSelectedPoiFilters();
 				poiFilters.addSelectedPoiFilter(filter);
 				updateRoutingPoiFiltersIfNeeded();
@@ -480,7 +489,7 @@ public class MapLayers {
 		if (includeOfflineMaps) {
 			entriesMap.put(LAYER_OSM_VECTOR, app.getString(R.string.vector_data));
 		}
-		entriesMap.putAll(settings.getTileSourceEntries());
+		entriesMap.putAll(settings.getTileSourceEntriesSortedByTitle());
 		entriesMap.put(LAYER_INSTALL_MORE, app.getString(R.string.install_more));
 		entriesMap.put(LAYER_ADD, app.getString(R.string.shared_string_add_manually));
 		List<Entry<String, String>> entriesMapList = new ArrayList<>(entriesMap.entrySet());

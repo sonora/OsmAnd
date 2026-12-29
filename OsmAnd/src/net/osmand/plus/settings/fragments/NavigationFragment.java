@@ -18,6 +18,7 @@ import androidx.fragment.app.FragmentManager;
 import androidx.preference.Preference;
 import androidx.preference.SwitchPreferenceCompat;
 
+import net.osmand.StateChangedListener;
 import net.osmand.plus.R;
 import net.osmand.plus.activities.MapActivity;
 import net.osmand.plus.measurementtool.MeasurementToolFragment;
@@ -32,6 +33,8 @@ import net.osmand.plus.routepreparationmenu.RouteOptionsBottomSheet;
 import net.osmand.plus.routepreparationmenu.RouteOptionsBottomSheet.DialogMode;
 import net.osmand.plus.routing.RouteService;
 import net.osmand.plus.settings.backend.ApplicationMode;
+import net.osmand.router.GeneralRouter;
+import net.osmand.shared.routing.GeneralRouterProfile;
 import net.osmand.util.Algorithms;
 
 public class NavigationFragment extends BaseSettingsFragment implements OnSelectProfileCallback {
@@ -41,10 +44,19 @@ public class NavigationFragment extends BaseSettingsFragment implements OnSelect
 
 	private static final String CUSTOMIZE_ROUTE_LINE = "customize_route_line";
 	private static final String DETAILED_TRACK_GUIDANCE = "detailed_track_guidance";
+	private static final String VEHICLE_PARAMETERS = "vehicle_parameters";
 
 	private RoutingProfilesHolder routingProfiles;
 	private RoutingDataUtils routingDataUtils;
 	private Preference navigationType;
+	private SwitchPreferenceCompat speakRoutingAlarms;
+
+	private final StateChangedListener<Boolean> voiceMuteListener = change -> app
+			.runInUIThread(() -> {
+				if (speakRoutingAlarms != null) {
+					speakRoutingAlarms.setChecked(!settings.VOICE_MUTE.getModeValue(getSelectedAppMode()));
+				}
+			});
 
 	@Override
 	public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -52,6 +64,18 @@ public class NavigationFragment extends BaseSettingsFragment implements OnSelect
 		routingDataUtils = new RoutingDataUtils(app);
 		updateRoutingProfiles();
 		setupOnBackPressedCallback();
+	}
+
+	@Override
+	public void onStart() {
+		super.onStart();
+		settings.VOICE_MUTE.addListener(voiceMuteListener);
+	}
+
+	@Override
+	public void onStop() {
+		settings.VOICE_MUTE.removeListener(voiceMuteListener);
+		super.onStop();
 	}
 
 	private void setupOnBackPressedCallback() {
@@ -113,7 +137,7 @@ public class NavigationFragment extends BaseSettingsFragment implements OnSelect
 		Drawable enabled = getActiveIcon(R.drawable.ic_action_volume_up);
 		Drawable icon = getPersistentPrefIcon(enabled, disabled);
 
-		SwitchPreferenceCompat speakRoutingAlarms = findPreference(settings.VOICE_MUTE.getId());
+		speakRoutingAlarms = findPreference(settings.VOICE_MUTE.getId());
 		speakRoutingAlarms.setIcon(icon);
 		speakRoutingAlarms.setChecked(!settings.VOICE_MUTE.getModeValue(getSelectedAppMode()));
 	}
@@ -156,6 +180,9 @@ public class NavigationFragment extends BaseSettingsFragment implements OnSelect
 				RouteLineAppearanceFragment.showInstance(activity, appMode);
 			} else if (DETAILED_TRACK_GUIDANCE.equals(prefId)) {
 				DetailedTrackGuidanceFragment.showInstance(activity, appMode, this);
+			} else if (VEHICLE_PARAMETERS.equals(prefId) && isSpeedOnly(appMode)) {
+				DefaultSpeedFragment.showInstance(activity, appMode);
+				return true;
 			}
 		}
 		return false;
@@ -197,9 +224,34 @@ public class NavigationFragment extends BaseSettingsFragment implements OnSelect
 	}
 
 	private void setupVehicleParametersPref() {
-		Preference vehicleParameters = findPreference("vehicle_parameters");
-		int iconRes = getSelectedAppMode().getIconRes();
-		vehicleParameters.setIcon(getContentIcon(iconRes));
+		Preference vehicleParameters = findPreference(VEHICLE_PARAMETERS);
+		ApplicationMode appMode = getSelectedAppMode();
+		vehicleParameters.setVisible(!PUBLIC_TRANSPORT_KEY.equals(appMode.getRoutingProfile()));
+		vehicleParameters.setIcon(getContentIcon(appMode.getIconRes()));
+		if (isSpeedOnly(appMode)) {
+			vehicleParameters.setTitle(R.string.travel_speed);
+			vehicleParameters.setSummary(R.string.default_speed_setting_descr);
+		} else {
+			boolean boat = getRouterProfile(appMode) == GeneralRouterProfile.BOAT;
+			vehicleParameters.setTitle(boat ? R.string.vessel_parameters : R.string.vehicle_parameters);
+			vehicleParameters.setSummary(R.string.vehicle_parameters_descr);
+		}
+	}
+
+	private boolean isSpeedOnly(@NonNull ApplicationMode appMode) {
+		if (appMode.getRouteService() != RouteService.OSMAND) {
+			return true;
+		}
+		GeneralRouterProfile profile = getRouterProfile(appMode);
+		return profile == GeneralRouterProfile.PEDESTRIAN
+				|| profile == GeneralRouterProfile.HORSEBACKRIDING
+				|| profile == GeneralRouterProfile.SKI;
+	}
+
+	@Nullable
+	private GeneralRouterProfile getRouterProfile(@NonNull ApplicationMode appMode) {
+		GeneralRouter router = app.getRouter(appMode);
+		return router != null ? router.getProfile() : null;
 	}
 
 	private void updateMenu() {
@@ -218,6 +270,12 @@ public class NavigationFragment extends BaseSettingsFragment implements OnSelect
 		if (profileKey != null) {
 			updateRoutingProfile(profileKey, args.getString(DERIVED_PROFILE_ARG));
 		}
+		setupVehicleParametersPref();
 		showHideCustomizeRouteLinePref();
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "navigation_settings";
 	}
 }

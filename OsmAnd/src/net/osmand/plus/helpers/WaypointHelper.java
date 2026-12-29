@@ -4,6 +4,7 @@ import static net.osmand.plus.routing.AlarmInfoType.PEDESTRIAN;
 import static net.osmand.plus.routing.AlarmInfoType.RAILWAY;
 import static net.osmand.plus.routing.AlarmInfoType.RED_LIGHT_CAMERA;
 import static net.osmand.plus.routing.AlarmInfoType.SPEED_CAMERA;
+import static net.osmand.plus.routing.AlarmInfoType.TRAM;
 import static net.osmand.plus.routing.AlarmInfoType.TUNNEL;
 import static net.osmand.plus.routing.data.AnnounceTimeDistances.STATE_LONG_ALARM_ANNOUNCE;
 import static net.osmand.plus.routing.data.AnnounceTimeDistances.STATE_LONG_PNT_APPROACH;
@@ -206,15 +207,18 @@ public class WaypointHelper {
 		}
 		LocationPointWrapper found = null;
 		AnnounceTimeDistances atd = getVoiceRouter().getAnnounceTimeDistances();
-		for (int type = 0; type < locationPoints.size(); type++) {
+		// setLocationPoints() may replace both lists between the reads, e.g. from the routing thread
+		List<List<LocationPointWrapper>> points = locationPoints;
+		TIntArrayList progress = pointsProgress;
+		for (int type = 0; type < points.size() && type < progress.size(); type++) {
 			if (type == ALARMS || type == TARGETS) {
 				continue;
 			}
-			int kIterator = pointsProgress.get(type);
-			List<LocationPointWrapper> lp = locationPoints.get(type);
+			int kIterator = progress.get(type);
+			List<LocationPointWrapper> lp = points.get(type);
 			while (kIterator < lp.size()) {
 				LocationPointWrapper lwp = lp.get(kIterator);
-				if (lp.get(kIterator).routeIndex < route.getCurrentRoute()) {
+				if (lwp.routeIndex < route.getCurrentRoute()) {
 					// skip
 				} else {
 					if (atd.isTurnStateActive(0,
@@ -234,7 +238,13 @@ public class WaypointHelper {
 		return found;
 	}
 
+	@Nullable
 	public AlarmInfo getMostImportantAlarm(SpeedConstants sc, boolean showCameras) {
+		RouteCalculationResult route = this.route;
+		if (route == null) {
+			// following mode is on, but setNewRoute() has not delivered the route yet
+			return null;
+		}
 		RoutingHelper routingHelper = app.getRoutingHelper();
 		Location lastProjection = routingHelper == null ? null : routingHelper.getLastProjection();
 		float mxspeed = route.getCurrentMaxSpeed(appMode.getRouteTypeProfile());
@@ -339,7 +349,7 @@ public class WaypointHelper {
 
 	@Nullable
 	public AlarmInfo calculateSpeedLimitAlarm(@NonNull RouteDataObject object, @NonNull Location location, @NonNull SpeedConstants constants, boolean whenExceeded) {
-		float maxSpeed = object.getMaximumSpeed(object.bearingVsRouteDirection(location), appMode.getRouteTypeProfile());
+		float maxSpeed = object.getMaximumSpeed(object.bearingVsRouteDirection(location), getSelectedRouteTypeProfile());
 		float delta = whenExceeded ? settings.SPEED_LIMIT_EXCEED_KMH.get() / 3.6f : maxSpeed * -1;
 		return createSpeedAlarm(constants, maxSpeed, location, delta);
 	}
@@ -347,21 +357,26 @@ public class WaypointHelper {
 	@Nullable
 	public AlarmInfo calculateMostImportantAlarm(RouteDataObject ro, Location loc, MetricsConstants mc,
 	                                             SpeedConstants sc, boolean showCameras) {
-		float maxSpeed = ro.getMaximumSpeed(ro.bearingVsRouteDirection(loc), appMode.getRouteTypeProfile());
+		float maxSpeed = ro.getMaximumSpeed(ro.bearingVsRouteDirection(loc), getSelectedRouteTypeProfile());
 		float delta = settings.SPEED_LIMIT_EXCEED_KMH.get() / 3.6f;
 		AlarmInfo speedAlarm = createSpeedAlarm(sc, maxSpeed, loc, delta);
 		if (speedAlarm != null) {
 			getVoiceRouter().announceSpeedAlarm(speedAlarm.getIntValue(), loc.getSpeed());
 			return speedAlarm;
 		}
+		float speed = loc.hasSpeed() ? loc.getSpeed() : 0;
 		for (int i = 0; i < ro.getPointsLength(); i++) {
 			int[] pointTypes = ro.getPointTypes(i);
 			RouteRegion reg = ro.region;
 			if (pointTypes != null) {
+				// the way can be long: show only the points that route mode would show at this distance
+				float distance = (float) MapUtils.getDistance(loc.getLatitude(), loc.getLongitude(),
+						MapUtils.get31LatitudeY(ro.getPoint31YTile(i)), MapUtils.get31LongitudeX(ro.getPoint31XTile(i)));
+				float time = speed > 0 ? distance / speed : Integer.MAX_VALUE;
 				for (int pointType : pointTypes) {
 					RouteTypeRule typeRule = reg.quickGetEncodingRule(pointType);
 					AlarmInfo info = AlarmInfo.createAlarmInfo(typeRule, 0, loc);
-					if (info != null) {
+					if (info != null && info.updateDistanceAndGetPriority(time, distance) != Integer.MAX_VALUE) {
 						if ((info.getType() != SPEED_CAMERA && info.getType() != RED_LIGHT_CAMERA) || showCameras) {
 							return info;
 						}
@@ -389,16 +404,24 @@ public class WaypointHelper {
 		return speedAlarm;
 	}
 
+	// appMode is updated only with a new route, while the road under the position
+	// has to follow the profile selected now, e.g. in free drive after switching Truck to Car
+	private int getSelectedRouteTypeProfile() {
+		return settings.getApplicationMode().getRouteTypeProfile();
+	}
+
 	public void announceVisibleLocations() {
 		Location lastKnownLocation = app.getRoutingHelper().getLastProjection();
 		if (lastKnownLocation != null && app.getRoutingHelper().isFollowingMode()) {
-			for (int type = 0; type < locationPoints.size(); type++) {
+			List<List<LocationPointWrapper>> points = locationPoints;
+			TIntArrayList progress = pointsProgress;
+			for (int type = 0; type < points.size() && type < progress.size(); type++) {
 				int currentRoute = route.getCurrentRoute();
 				List<LocationPointWrapper> approachPoints = new ArrayList<>();
 				List<LocationPointWrapper> announcePoints = new ArrayList<>();
-				List<LocationPointWrapper> lp = locationPoints.get(type);
+				List<LocationPointWrapper> lp = points.get(type);
 				if (lp != null) {
-					int kIterator = pointsProgress.get(type);
+					int kIterator = progress.get(type);
 					while (kIterator < lp.size() && lp.get(kIterator).routeIndex < currentRoute) {
 						if (type == ALARMS) {
 							AlarmInfo alarm = (AlarmInfo) lp.get(kIterator).getPoint();
@@ -408,7 +431,7 @@ public class WaypointHelper {
 						}
 						kIterator++;
 					}
-					pointsProgress.set(type, kIterator);
+					progress.set(type, kIterator);
 
 					VoiceRouter voiceRouter = getVoiceRouter();
 					AnnounceTimeDistances atd = voiceRouter.getAnnounceTimeDistances();
@@ -426,10 +449,12 @@ public class WaypointHelper {
 									- lwp.getDeviationDistance());
 							Integer state = locationPointsStates.get(point);
 							if (state != null && state == ANNOUNCED_ONCE
+									&& announcePoints.size() < ANNOUNCE_POI_LIMIT
 									&& atd.isTurnStateActive(atdSpeed, d1, STATE_SHORT_PNT_APPROACH)) {
 								locationPointsStates.put(point, ANNOUNCED_DONE);
 								announcePoints.add(lwp);
 							} else if (type != ALARMS && (state == null || state == NOT_ANNOUNCED)
+									&& approachPoints.size() < APPROACH_POI_LIMIT
 									&& atd.isTurnStateActive(atdSpeed, d1, STATE_LONG_PNT_APPROACH)) {
 								locationPointsStates.put(point, ANNOUNCED_ONCE);
 								approachPoints.add(lwp);
@@ -478,7 +503,7 @@ public class WaypointHelper {
 										}
 									}
 								}
-								if (proceed) {
+								if (proceed && approachPoints.size() < APPROACH_POI_LIMIT) {
 									locationPointsStates.put(point, ANNOUNCED_ONCE);
 									approachPoints.add(lwp);
 								}
@@ -487,9 +512,6 @@ public class WaypointHelper {
 						kIterator++;
 					}
 					if (!announcePoints.isEmpty()) {
-						if (announcePoints.size() > ANNOUNCE_POI_LIMIT) {
-							announcePoints = announcePoints.subList(0, ANNOUNCE_POI_LIMIT);
-						}
 						if (type == WAYPOINTS) {
 							voiceRouter.announceWaypoint(announcePoints);
 						} else if (type == POI) {
@@ -501,9 +523,6 @@ public class WaypointHelper {
 						}
 					}
 					if (!approachPoints.isEmpty()) {
-						if (approachPoints.size() > APPROACH_POI_LIMIT) {
-							approachPoints = approachPoints.subList(0, APPROACH_POI_LIMIT);
-						}
 						if (type == WAYPOINTS) {
 							voiceRouter.approachWaypoint(lastKnownLocation, approachPoints);
 						} else if (type == POI) {
@@ -716,6 +735,7 @@ public class WaypointHelper {
 		}
 		AlarmInfo prevSpeedCam = null;
 		AlarmInfo prevRailway = null;
+		AlarmInfo prevTram = null;
 		for (AlarmInfo alarmInfo : route.getAlarmInfo()) {
 			AlarmInfoType type = alarmInfo.getType();
 			if (type == SPEED_CAMERA || type == RED_LIGHT_CAMERA) {
@@ -740,6 +760,13 @@ public class WaypointHelper {
 						alarmInfo.getLatitude(), alarmInfo.getLongitude()) >= DISTANCE_IGNORE_DOUBLE_RAILWAYS) {
 					addPointWrapper(alarmInfo, array, settings.SPEAK_TRAFFIC_WARNINGS.getModeValue(mode));
 					prevRailway = alarmInfo;
+				}
+			} else if (type == TRAM) {
+				// one junction often has several tram tracks
+				if (prevTram == null || MapUtils.getDistance(prevTram.getLatitude(), prevTram.getLongitude(),
+						alarmInfo.getLatitude(), alarmInfo.getLongitude()) >= DISTANCE_IGNORE_DOUBLE_RAILWAYS) {
+					addPointWrapper(alarmInfo, array, settings.SPEAK_TRAFFIC_WARNINGS.getModeValue(mode));
+					prevTram = alarmInfo;
 				}
 			} else if (settings.SHOW_TRAFFIC_WARNINGS.getModeValue(mode) || settings.SPEAK_TRAFFIC_WARNINGS.getModeValue(mode)) {
 				addPointWrapper(alarmInfo, array, settings.SPEAK_TRAFFIC_WARNINGS.getModeValue(mode));

@@ -1,6 +1,7 @@
 package net.osmand.plus.mapcontextmenu.editors;
 
 import static net.osmand.data.FavouritePoint.DEFAULT_BACKGROUND_TYPE;
+import static net.osmand.shared.gpx.GpxUtilities.DEFAULT_ICON_NAME;
 
 import android.content.Context;
 import android.graphics.drawable.Drawable;
@@ -34,8 +35,6 @@ import net.osmand.plus.R;
 import net.osmand.plus.activities.MapActivity;
 import net.osmand.plus.dialogs.FavoriteDialogs;
 import net.osmand.plus.mapcontextmenu.MapContextMenu;
-import net.osmand.plus.mapcontextmenu.editors.icon.EditorIconController;
-import net.osmand.plus.mapcontextmenu.editors.icon.data.IconsCategory;
 import net.osmand.plus.myplaces.favorites.FavoriteFolderFormatter;
 import net.osmand.plus.myplaces.favorites.FavoriteGroup;
 import net.osmand.plus.myplaces.favorites.FavouritesHelper;
@@ -60,6 +59,12 @@ public class FavoritePointEditorFragment extends PointEditorFragment {
 	private FavouritePoint favorite;
 	@Nullable
 	private FavoriteGroup group;
+	@Nullable
+	private String originalIconKey;
+	@Nullable
+	private String presetIconName;
+	@Nullable
+	private BackgroundType presetBackgroundType;
 
 	private boolean saved;
 
@@ -77,10 +82,41 @@ public class FavoritePointEditorFragment extends PointEditorFragment {
 			this.favorite = favorite;
 			this.group = favouritesHelper.getGroup(favorite);
 			this.selectedGroup = group != null ? group.toPointsGroup(app) : null;
+			this.originalIconKey = retrieveOriginalIconKey();
 
 			setColor(getInitialColor());
 			setIcon(getInitialIconId());
 			setBackgroundType(getInitialBackgroundType());
+			applyPresetAppearance();
+			if (savedInstanceState != null) {
+				restoreEditorState(savedInstanceState);
+			}
+		}
+	}
+
+	@Nullable
+	protected String retrieveOriginalIconKey() {
+		FavoritePointEditor editor = getFavoritePointEditor();
+		FavouritePoint favorite = getFavorite();
+		if (editor == null || favorite == null) {
+			return null;
+		}
+		if (!editor.isNew()) {
+			return editor.getPoiIconName(favorite);
+		}
+		int iconId = favorite.getIconId();
+		if (iconId == 0) {
+			return null;
+		}
+		return RenderingIcons.getBigIconName(iconId);
+	}
+
+	private void applyPresetAppearance() {
+		if (presetIconName != null && RenderingIcons.containsBigIcon(presetIconName)) {
+			setIconName(presetIconName);
+		}
+		if (presetBackgroundType != null) {
+			setBackgroundType(presetBackgroundType);
 		}
 	}
 
@@ -112,6 +148,12 @@ public class FavoritePointEditorFragment extends PointEditorFragment {
 
 	private void replacePressed() {
 		callActivity(activity -> SelectFavouriteToReplaceBottomSheet.showInstance(activity, this));
+	}
+
+	@Nullable
+	@Override
+	protected String getOriginalIconKey() {
+		return originalIconKey;
 	}
 
 	@Nullable
@@ -152,46 +194,58 @@ public class FavoritePointEditorFragment extends PointEditorFragment {
 			String groupIdName = FavoriteGroup.convertDisplayNameToGroupIdName(ctx, group.getName());
 			this.group = favouritesHelper.getGroup(groupIdName);
 			super.setPointsGroup(group, true);
-			setIconName(getIconNameForGroup());
+			setIconName(manualChanges.iconOnFolderChange(getIconName(), getIconNameForGroup()));
 			selectIconInController();
 			updateContent();
 		}
 	}
 
+	/**
+	 * Folder icon chosen by the user. The star is what folders get on creation
+	 * without a choice, so it counts as no icon ("Original").
+	 */
+	@Nullable
+	private static String getChosenGroupIconName(@Nullable FavoriteGroup group) {
+		String iconName = group != null ? group.getIconName() : null;
+		if (Algorithms.isEmpty(iconName) || DEFAULT_ICON_NAME.equals(iconName)
+				|| RenderingIcons.getBigIconResourceId(iconName) == 0) {
+			return null;
+		}
+		return iconName;
+	}
+
 	@NonNull
 	private String getIconNameForGroup() {
-		String iconName = group != null ? group.getIconName() : null;
-		if (!Algorithms.isEmpty(iconName)) {
+		String iconName = getChosenGroupIconName(group);
+		if (iconName != null) {
 			return iconName;
 		}
 
+		// the point's own icon: the POI icon, as on Add, or the saved icon of a point not from a POI
+		if (!Algorithms.isEmpty(originalIconKey)) {
+			return originalIconKey;
+		}
 		FavouritePoint favorite = getFavorite();
-		if (favorite != null) {
-			int iconId = favouritesHelper.getOriginalIconId(favorite);
-			if (iconId == 0) {
-				iconId = favorite.getIconId();
-			}
-			iconName = RenderingIcons.getBigIconName(iconId);
-			if (!Algorithms.isEmpty(iconName)) {
-				return iconName;
-			}
+		iconName = favorite != null ? RenderingIcons.getBigIconName(favorite.getIconId()) : null;
+		if (!Algorithms.isEmpty(iconName)) {
+			return iconName;
+		}
+		// a point without its own icon (an empty place on the map) gets the folder icon, as when the editor opens
+		iconName = group != null ? group.getIconName() : null;
+		if (!Algorithms.isEmpty(iconName) && RenderingIcons.getBigIconResourceId(iconName) != 0) {
+			return iconName;
 		}
 		return getDefaultIconName();
 	}
 
-	private void selectIconInController() {
-		EditorIconController controller = EditorIconController.getInstance(app, this, getIconName());
-		controller.onIconSelectedFromPalette(getIconName(), getIconCategoryKey(controller, getIconName()));
-	}
-
-	@Nullable
-	private String getIconCategoryKey(@NonNull EditorIconController controller, @NonNull String iconName) {
-		for (IconsCategory category : controller.getCategories()) {
-			if (category.containsIcon(iconName)) {
-				return category.getKey();
-			}
-		}
-		return null;
+	/**
+	 * A point without its own icon in a folder without an icon gets the star, not the last used icon.
+	 */
+	@NonNull
+	@Override
+	protected String getDefaultIconName() {
+		String iconName = getPreselectedIconName();
+		return !Algorithms.isEmpty(iconName) ? iconName : DEFAULT_ICON_NAME;
 	}
 
 	@Override
@@ -452,6 +506,18 @@ public class FavoritePointEditorFragment extends PointEditorFragment {
 		return null;
 	}
 
+	/**
+	 * The editor opened from My Places is not the one of the map context menu, so the folder sheets reach it here.
+	 */
+	static void setPointsGroupOutsideMap(@NonNull FragmentActivity activity, @NonNull PointsGroup pointsGroup) {
+		for (Fragment fragment : activity.getSupportFragmentManager().getFragments()) {
+			if (fragment instanceof FavoritePointEditorFragment editorFragment) {
+				editorFragment.setPointsGroup(pointsGroup);
+				return;
+			}
+		}
+	}
+
 	@Override
 	protected void showSelectCategoryDialog() {
 		FragmentManager fragmentManager = getFragmentManager();
@@ -487,11 +553,13 @@ public class FavoritePointEditorFragment extends PointEditorFragment {
 	@DrawableRes
 	private int getInitialIconId() {
 		FavouritePoint favorite = getFavorite();
-		int iconId = 0;
 		FavoriteGroup group = getGroup();
 		FavoritePointEditor editor = getFavoritePointEditor();
-		if (editor != null && editor.isNew() && group != null && !Algorithms.isEmpty(group.getIconName())) {
-			iconId = RenderingIcons.getBigIconResourceId(group.getIconName());
+		int iconId = 0;
+		// a new point (its POI icon was not picked by the user) follows the icon chosen for the folder
+		String groupIconName = editor != null && editor.isNew() ? getChosenGroupIconName(group) : null;
+		if (groupIconName != null) {
+			iconId = RenderingIcons.getBigIconResourceId(groupIconName);
 		}
 		if (iconId == 0 && favorite != null) {
 			iconId = favorite.getIconId();
@@ -522,11 +590,20 @@ public class FavoritePointEditorFragment extends PointEditorFragment {
 		return backgroundType;
 	}
 
-	public static void showInstance(@NonNull MapActivity mapActivity) {
-		showInstance(mapActivity, false);
+	@Override
+	protected void restoreEditorState(@NonNull Bundle savedInstanceState) {
+		super.restoreEditorState(savedInstanceState);
+		if (selectedGroup != null) {
+			group = favouritesHelper.getGroup(FavoriteGroup.convertDisplayNameToGroupIdName(app, selectedGroup.getName()));
+		}
 	}
 
-	public static void showInstance(MapActivity mapActivity, boolean skipConfirmationDialog) {
+	public static void showInstance(@NonNull MapActivity mapActivity) {
+		showInstance(mapActivity, false, null, null);
+	}
+
+	public static void showInstance(@NonNull MapActivity mapActivity, boolean skipConfirmationDialog,
+	                                @Nullable String presetIconName, @Nullable String presetBackgroundType) {
 		FavoritePointEditor editor = mapActivity.getContextMenu().getFavoritePointEditor();
 		if (editor != null) {
 			FragmentManager fragmentManager = mapActivity.getSupportFragmentManager();
@@ -534,6 +611,8 @@ public class FavoritePointEditorFragment extends PointEditorFragment {
 			if (AndroidUtils.isFragmentCanBeAdded(fragmentManager, tag, true)) {
 				FavoritePointEditorFragment fragment = new FavoritePointEditorFragment();
 				fragment.skipConfirmationDialog = skipConfirmationDialog;
+				fragment.presetIconName = presetIconName;
+				fragment.presetBackgroundType = BackgroundType.getByTypeName(presetBackgroundType, null);
 				fragmentManager.beginTransaction()
 						.add(R.id.fragmentContainer, fragment, tag)
 						.addToBackStack(null)
@@ -555,5 +634,10 @@ public class FavoritePointEditorFragment extends PointEditorFragment {
 					.addToBackStack(null)
 					.commitAllowingStateLoss();
 		}
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "favorite_point_editor";
 	}
 }

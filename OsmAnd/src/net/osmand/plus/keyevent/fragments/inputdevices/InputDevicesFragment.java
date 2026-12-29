@@ -83,11 +83,10 @@ public class InputDevicesFragment extends BaseFullScreenFragment implements Inpu
 
 	@Override
 	public void processInputDevicesEvent(@NonNull ApplicationMode appMode, @NonNull EventType event) {
-		if (event.isDeviceRelated()) {
-			updateViewContent();
-		}
 		if (event == EventType.SELECT_DEVICE) {
 			dismiss();
+		} else {
+			updateViewContent();
 		}
 	}
 
@@ -144,5 +143,10 @@ public class InputDevicesFragment extends BaseFullScreenFragment implements Inpu
 					.addToBackStack(TAG)
 					.commitAllowingStateLoss();
 		}
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "input_devices";
 	}
 }

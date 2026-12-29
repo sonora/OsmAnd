@@ -20,6 +20,7 @@ import net.osmand.plus.views.layers.MapInfoLayer;
 import net.osmand.plus.views.mapwidgets.MapWidgetInfo;
 import net.osmand.plus.views.mapwidgets.MapWidgetRegistry;
 import net.osmand.plus.views.mapwidgets.WidgetType;
+import net.osmand.router.MovingSpeedWindow;
 import net.osmand.shared.settings.enums.SpeedConstants;
 
 import java.util.ArrayList;
@@ -35,6 +36,9 @@ public class AverageSpeedComputer extends AverageValueComputer {
 
 	@Override
 	protected boolean isEnabled() {
+		if (settings.ETA_USE_AVERAGE_SPEED.get()) {
+			return true;
+		}
 		MapLayers mapLayers = app.getOsmandMap().getMapLayers();
 		MapInfoLayer mapInfoLayer = mapLayers.getMapInfoLayer();
 		if (mapInfoLayer == null) {
@@ -51,17 +55,18 @@ public class AverageSpeedComputer extends AverageValueComputer {
 		widgetInfos.clear();
 		widgetRegistry.collectWidgetsInfo(widgetInfos, appMode, layoutMode, null, null, true);
 
-		for (int i = 0; i < widgetInfos.size(); i++) {
+		boolean enabled = false;
+		for (int i = 0; i < widgetInfos.size() && !enabled; i++) {
 			MapWidgetInfo widgetInfo = widgetInfos.get(i);
 			WidgetType type = widgetInfo.getWidgetType();
 
 			if (type == AVERAGE_SPEED || type == SIDE_MARKER_1 || type == SIDE_MARKER_2) {
-				if (WidgetsAvailabilityHelper.isWidgetAvailable(app, widgetInfo.key, appMode)) {
-					return true;
-				}
+				enabled = WidgetsAvailabilityHelper.isWidgetAvailable(app, widgetInfo.key, appMode);
 			}
 		}
-		return false;
+		// the widgets hold their activity: keep none of them between two updates
+		widgetInfos.clear();
+		return enabled;
 	}
 
 	@Override
@@ -89,6 +94,15 @@ public class AverageSpeedComputer extends AverageValueComputer {
 
 	public float getAverageSpeed(long startTimestamp, long measuredInterval, boolean skipLowSpeed) {
 		return calculateUniformSpeed(startTimestamp, measuredInterval, skipLowSpeed);
+	}
+
+	/**
+	 * The speed while moving after {@code startTimestamp}, averaged over the last
+	 * {@code movingInterval} of movement.
+	 */
+	@NonNull
+	public MovingSpeedWindow getMovingSpeedWindow(long startTimestamp, long movingInterval) {
+		return new MovingSpeedWindow(locations, startTimestamp, movingInterval);
 	}
 
 	private float calculateUniformSpeed(long startTimestamp, long measuredInterval, boolean skipLowSpeed) {

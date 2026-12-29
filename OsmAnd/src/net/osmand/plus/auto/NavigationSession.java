@@ -3,19 +3,22 @@ package net.osmand.plus.auto;
 import static androidx.car.app.CarContext.ACTION_NAVIGATE;
 import static net.osmand.plus.AppInitEvents.ROUTING_CONFIG_INITIALIZED;
 import static net.osmand.plus.NavigationService.DEEP_LINK_ACTION_OPEN_ROOT_SCREEN;
-import static net.osmand.plus.OsmAndLocationProvider.NOT_SWITCH_TO_NETWORK_WHEN_GPS_LOST_MS;
-import static net.osmand.plus.OsmAndLocationProvider.isRunningOnEmulator;
 
 import android.Manifest;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.util.Log;
+import android.view.Display;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.car.app.CarContext;
+import androidx.car.app.HostException;
 import androidx.car.app.Screen;
 import androidx.car.app.ScreenManager;
 import androidx.car.app.Session;
@@ -29,7 +32,6 @@ import androidx.car.app.navigation.model.Trip;
 import androidx.core.app.ActivityCompat;
 import androidx.core.graphics.drawable.IconCompat;
 import androidx.lifecycle.DefaultLifecycleObserver;
-import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.Lifecycle.State;
 import androidx.lifecycle.LifecycleOwner;
 
@@ -42,18 +44,17 @@ import net.osmand.data.ValueHolder;
 import net.osmand.plus.AppInitEvents;
 import net.osmand.plus.AppInitializeListener;
 import net.osmand.plus.AppInitializer;
+import net.osmand.plus.OsmAndConstants;
 import net.osmand.plus.OsmAndLocationProvider;
 import net.osmand.plus.OsmAndLocationProvider.OsmAndLocationListener;
 import net.osmand.plus.OsmandApplication;
 import net.osmand.plus.R;
 import net.osmand.plus.auto.screens.*;
 import net.osmand.plus.auto.screens.RequestPermissionScreen.LocationPermissionCheckCallback;
-import net.osmand.plus.helpers.LocationCallback;
-import net.osmand.plus.helpers.LocationServiceHelper;
+import net.osmand.plus.helpers.GeoActionHelper;
 import net.osmand.plus.helpers.RestoreNavigationHelper;
-import net.osmand.plus.plugins.PluginsHelper;
-import net.osmand.plus.plugins.development.OsmandDevelopmentPlugin;
 import net.osmand.plus.routing.RouteCalculationProgressListener;
+import net.osmand.plus.search.QuickSearchHelper.SearchHistoryAPI;
 import net.osmand.plus.search.history.HistoryEntry;
 import net.osmand.plus.helpers.TargetPoint;
 import net.osmand.plus.inapp.InAppPurchaseUtils;
@@ -63,24 +64,28 @@ import net.osmand.plus.settings.backend.ApplicationMode;
 import net.osmand.plus.settings.backend.OsmandSettings;
 import net.osmand.plus.settings.backend.preferences.OsmandPreference;
 import net.osmand.plus.settings.enums.HistorySource;
-import net.osmand.plus.settings.enums.LocationSource;
 import net.osmand.plus.simulation.OsmAndLocationSimulation;
 import net.osmand.plus.track.helpers.GpxUiHelper;
+import net.osmand.plus.utils.AndroidUtils;
 import net.osmand.plus.views.OsmandMapTileView;
 import net.osmand.plus.views.layers.GPXLayer;
 import net.osmand.router.FastRoutingState;
 import net.osmand.search.core.ObjectType;
+import net.osmand.search.core.SearchPhrase;
 import net.osmand.search.core.SearchResult;
 import net.osmand.shared.gpx.GpxFile;
 import net.osmand.util.Algorithms;
 import net.osmand.util.GeoParsedPoint;
 import net.osmand.util.GeoPointParserUtil;
+import net.osmand.util.MapUtils;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Session class for the Navigation sample app.
@@ -90,7 +95,11 @@ public class NavigationSession extends Session implements NavigationListener, Os
 
 	private static final org.apache.commons.logging.Log LOG = PlatformUtil.getLog(NavigationSession.class);
 
-	static final String TAG = NavigationSession.class.getSimpleName();
+	@VisibleForTesting
+	static final int SUGGESTIONS_UPDATE_MSG_ID = OsmAndConstants.UI_HANDLER_CAR_SUGGESTIONS + 1;
+	private static final long SUGGESTIONS_UPDATE_DELAY_MS = 300;
+
+	static final String TAG = "NavigationSession";
 	static final String URI_SCHEME = "osmand";
 	static final String URI_HOST = "car_navigation";
 
@@ -122,15 +131,40 @@ public class NavigationSession extends Session implements NavigationListener, Os
 	private OsmandMapTileView mapView;
 	private ApplicationMode originalAppMode;
 
-	private OsmAndLocationProvider locationProvider;
-	private LocationServiceHelper locationServiceHelper;
-	private StateChangedListener<LocationSource> locationSourceListener;
-	private long lastTimeGPSLocationFixed;
-
 	private CarContext carContext;
 	private NavigationManager navigationManager;
 	private boolean carNavigationShouldBeActive; // it could set true before init navigationManager
 	private TripHelper tripHelper;
+	private CarSuggestionsHelper suggestionsHelper;
+	// a suggestion card tap or a navigation intent, kept until the purchase or the location permission
+	@Nullable
+	private Intent pendingSuggestionIntent;
+	@Nullable
+	private AppInitializeListener appInitializeListener;
+	private boolean suggestionsNavigationActive;
+	private final StateChangedListener<HistorySource> historyListener = source -> {
+		if (source == HistorySource.NAVIGATION) {
+			scheduleSuggestionsUpdate();
+		}
+	};
+	private final StateChangedListener<Boolean> navigationHistoryListener = change -> scheduleSuggestionsUpdate();
+	private final IRouteInformationListener suggestionsRouteListener = new IRouteInformationListener() {
+		@Override
+		public void newRouteIsCalculated(boolean newRoute, ValueHolder<Boolean> showToast) {
+			if (isNavigationActive() != suggestionsNavigationActive) {
+				scheduleSuggestionsUpdate();
+			}
+		}
+
+		@Override
+		public void routeWasCancelled() {
+			scheduleSuggestionsUpdate();
+		}
+
+		@Override
+		public void routeWasFinished() {
+		}
+	};
 
 	private FastRoutingState.Status lastFastRoutingComplication = null;
 
@@ -160,7 +194,11 @@ public class NavigationSession extends Session implements NavigationListener, Os
 		return mapView;
 	}
 
-	private final LocationPermissionCheckCallback locationPermissionGrantedCallback = this::requestLocationUpdates;
+	private final LocationPermissionCheckCallback locationPermissionGrantedCallback = () -> {
+		getApp().getCarLocationUpdates().restart();
+		updateSuggestions();
+		processPendingSuggestionIntent();
+	};
 
 	public void setMapView(OsmandMapTileView mapView) {
 		this.mapView = mapView;
@@ -189,14 +227,14 @@ public class NavigationSession extends Session implements NavigationListener, Os
 		OsmandApplication app = getApp();
 		settings = app.getSettings();
 		routingHelper = app.getRoutingHelper();
-		locationProvider = app.getLocationProvider();
-		locationServiceHelper = app.createLocationServiceHelper();
+		suggestionsHelper = new CarSuggestionsHelper(app);
+		app.getSearchHistoryHelper().addListener(historyListener);
+		settings.NAVIGATION_HISTORY.addListener(navigationHistoryListener);
+		routingHelper.addListener(suggestionsRouteListener);
 
 		app.setCarNavigationSession(this);
 		app.getLocationProvider().addLocationListener(this);
 		setCarContext(getCarContext());
-		requestLocationUpdates();
-		addLocationSourceListener();
 	}
 
 	@Override
@@ -218,6 +256,9 @@ public class NavigationSession extends Session implements NavigationListener, Os
 		}
 
 		app.onCarNavigationSessionStart(this);
+		// A location that arrived before the session started must not be lost:
+		// OsmAndLocationProvider.setLocationFromService() stores one only while a car screen shows the map
+		app.getLocationProvider().ensureLatestLocation();
 		app.getOsmandMap().getMapView().setupRenderingView();
 
 		if (!app.isAppInForegroundOnRootDevice()) {
@@ -226,6 +267,18 @@ public class NavigationSession extends Session implements NavigationListener, Os
 		app.getRoutingHelper().addCalculationProgressListener(this);
 		GPXLayer gpxLayer = app.getOsmandMap().getMapLayers().getGpxLayer();
 		gpxLayer.setInvalidated(true);
+		if (app.isApplicationInitializing() && appInitializeListener == null) {
+			appInitializeListener = new AppInitializeListener() {
+				@Override
+				public void onFinish(@NonNull AppInitializer init) {
+					init.removeListener(this);
+					appInitializeListener = null;
+					updateSuggestions();
+				}
+			};
+			app.getAppInitializer().addListener(appInitializeListener);
+		}
+		updateSuggestions();
 	}
 
 	@Override
@@ -260,8 +313,15 @@ public class NavigationSession extends Session implements NavigationListener, Os
 	public void onDestroy(@NonNull LifecycleOwner owner) {
 		logDiag("onDestroy session=" + System.identityHashCode(this));
 		OsmandApplication app = getApp();
-		removeLocationUpdates();
-		removeLocationSourceListener();
+		app.getSearchHistoryHelper().removeListener(historyListener);
+		settings.NAVIGATION_HISTORY.removeListener(navigationHistoryListener);
+		routingHelper.removeListener(suggestionsRouteListener);
+		app.getUiHandler().removeMessages(SUGGESTIONS_UPDATE_MSG_ID);
+		if (appInitializeListener != null) {
+			app.getAppInitializer().removeListener(appInitializeListener);
+			appInitializeListener = null;
+		}
+		pendingSuggestionIntent = null;
 
 		getLifecycle().removeObserver(this);
 		if (settings.simulateNavigationStartedFromAdb) {
@@ -280,12 +340,7 @@ public class NavigationSession extends Session implements NavigationListener, Os
 
 
 	public boolean hasStarted() {
-		Lifecycle.State state = getLifecycle().getCurrentState();
-		return state == Lifecycle.State.STARTED || state == Lifecycle.State.RESUMED;
-	}
-
-	public boolean isStateAtLeast(@NonNull State state) {
-		return getLifecycle().getCurrentState().isAtLeast(state);
+		return AndroidUtils.isStateAtLeast(this, State.STARTED);
 	}
 
 	public boolean hasSurface() {
@@ -296,7 +351,7 @@ public class NavigationSession extends Session implements NavigationListener, Os
 	@Override
 	@NonNull
 	public Screen onCreateScreen(@NonNull Intent intent) {
-		Log.i(TAG, "In onCreateScreen()");
+		Log.i(TAG, "In onCreateScreen(), accumulated CarAppService virtual displays: " + countCarAppVirtualDisplays());
 		navigationCarSurface = new SurfaceRenderer(getCarContext(), getLifecycle());
 		settingsAction = new Action.Builder()
 				.setIcon(new CarIcon.Builder(
@@ -310,24 +365,49 @@ public class NavigationSession extends Session implements NavigationListener, Os
 			navigationCarSurface.setMapView(mapView);
 		}
 
-		String action = intent.getAction();
-		if (ACTION_NAVIGATE.equals(action)) {
-			String text = "Navigation intent: " + intent.getDataString();
-			getApp().getToastHelper().showCarToast(text, true);
-		}
-
 		landingScreen = new LandingScreen(getCarContext(), settingsAction);
+		Screen screenToReturn = landingScreen;
 		OsmandApplication app = getApp();
 		if (!InAppPurchaseUtils.isAndroidAutoAvailable(app)) {
 			getScreenManager().push(landingScreen);
 			requestPurchaseScreen = new RequestPurchaseScreen(getCarContext());
-			return requestPurchaseScreen;
-		}
-		if (!isLocationPermissionAvailable()) {
+			screenToReturn = requestPurchaseScreen;
+		} else if (!isLocationPermissionAvailable()) {
 			getScreenManager().push(landingScreen);
-			return new RequestPermissionScreen(getCarContext(), locationPermissionGrantedCallback);
+			screenToReturn = new RequestPermissionScreen(getCarContext(), locationPermissionGrantedCallback);
 		}
-		return landingScreen;
+
+		Uri uri = intent.getData();
+		if (intent.hasExtra(CarSuggestionsHelper.EXTRA_SUGGESTION_POINT)) {
+			app.runInUIThread(() -> processSuggestionIntent(intent));
+		} else if (GeoActionHelper.isGeoActionUri(uri)) {
+			app.runInUIThread(() -> processGeoActionIntent(uri));
+		} else {
+			String action = intent.getAction();
+			if (ACTION_NAVIGATE.equals(action)) {
+				String text = "Navigation intent: " + intent.getDataString();
+				getApp().getToastHelper().showCarToast(text, true);
+			}
+		}
+
+		return screenToReturn;
+	}
+
+	// androidx.car.app before 1.8.0 never released the VirtualDisplay it creates in CarContext#attachBaseContext(),
+	// so one accumulated per Android Auto (re)connect until creating it failed (see OsmAnd-Issues#3329).
+	// Logged here to confirm from user-submitted logs that the count stays at one.
+	private int countCarAppVirtualDisplays() {
+		DisplayManager displayManager = getCarContext().getSystemService(DisplayManager.class);
+		if (displayManager == null) {
+			return -1;
+		}
+		int count = 0;
+		for (Display display : displayManager.getDisplays()) {
+			if ("CarAppService".equals(display.getName())) {
+				count++;
+			}
+		}
+		return count;
 	}
 
 	public void onPurchaseDone() {
@@ -337,7 +417,14 @@ public class NavigationSession extends Session implements NavigationListener, Os
 			requestPurchaseScreen = null;
 			app.getOsmandMap().getMapView().setupRenderingView();
 
-			app.runInUIThread(this::requestLocationPermission);
+			app.runInUIThread(() -> {
+				if (pendingSuggestionIntent != null) {
+					processPendingSuggestionIntent();
+				} else {
+					requestLocationPermission();
+				}
+				updateSuggestions();
+			});
 		}
 	}
 
@@ -362,16 +449,39 @@ public class NavigationSession extends Session implements NavigationListener, Os
 	public void onNewIntent(@NonNull Intent intent) {
 		Log.i(TAG, "In onNewIntent() " + intent);
 		Uri uri = intent.getData();
-		if (uri != null) {
-			if (ACTION_NAVIGATE.equals(intent.getAction())) {
-				processNavigationIntent(uri);
-			} else {
-				processDeepLinkActions(uri);
+		if (intent.hasExtra(CarSuggestionsHelper.EXTRA_SUGGESTION_POINT)) {
+			processSuggestionIntent(intent);
+		} else {
+			pendingSuggestionIntent = null;
+			if (uri != null) {
+				if (GeoActionHelper.isGeoActionUri(uri)) {
+					processGeoActionIntent(uri);
+				} else if (ACTION_NAVIGATE.equals(intent.getAction())) {
+					processNavigationIntent(intent);
+				} else {
+					processDeepLinkActions(uri);
+				}
 			}
 		}
 	}
 
-	private void processNavigationIntent(@NonNull Uri uri) {
+	private void processGeoActionIntent(@NonNull Uri uri) {
+		OsmandApplication app = getApp();
+		if (!InAppPurchaseUtils.isAndroidAutoAvailable(app) || !isLocationPermissionAvailable()) {
+			LOG.info("Ignoring geo action intent: purchase or permission check failed");
+			return;
+		}
+		String action = GeoPointParserUtil.parseGeoAction(uri.toString());
+		if (!Algorithms.isEmpty(action)) {
+			GeoActionHelper.executeAction(app, action, null, this);
+		}
+	}
+
+	private void processNavigationIntent(@NonNull Intent intent) {
+		Uri uri = intent.getData();
+		if (uri == null || retainIntentUntilAccess(intent)) {
+			return;
+		}
 		GeoParsedPoint point = GeoPointParserUtil.parse(uri.toString());
 		if (point != null) {
 			CarContext context = getCarContext();
@@ -390,20 +500,133 @@ public class NavigationSession extends Session implements NavigationListener, Os
 				} else {
 					result.localeName = label;
 				}
-				screenManager.pushForResult(new RoutePreviewScreen(context, settingsAction, result, true), (obj) -> {
-					if (obj != null) {
-						getApp().runInUIThread(() -> {
-							if (hasStarted()) {
-								startNavigationScreen();
-							}
-						});
-					}
-				});
+				screenManager.pushForResult(new RoutePreviewScreen(context, settingsAction, result, true), this::onRoutePreviewResult);
 			} else {
 				String text = point.isGeoAddress() ? point.getQuery() : uri.toString();
 				screenManager.pushForResult(new SearchResultsScreen(context, settingsAction, text), (obj) -> {
 				});
 			}
+		}
+	}
+
+	private boolean retainIntentUntilAccess(@NonNull Intent intent) {
+		OsmandApplication app = getApp();
+		if (!InAppPurchaseUtils.isAndroidAutoAvailable(app)) {
+			pendingSuggestionIntent = intent;
+			LOG.info("Retaining intent until purchase is completed");
+			if (requestPurchaseScreen != null) {
+				requestPurchaseScreen.getLifecycle().addObserver(new DefaultLifecycleObserver() {
+					@Override
+					public void onDestroy(@NonNull LifecycleOwner owner) {
+						if (!InAppPurchaseUtils.isAndroidAutoAvailable(getApp())) {
+							pendingSuggestionIntent = null;
+						}
+					}
+				});
+			}
+			return true;
+		}
+		if (!isLocationPermissionAvailable()) {
+			pendingSuggestionIntent = intent;
+			LOG.info("Retaining intent until permission is granted");
+			ScreenManager screenManager = getScreenManager();
+			Screen top = screenManager.getTop();
+			if (!(top instanceof RequestPermissionScreen)) {
+				top = new RequestPermissionScreen(getCarContext(), locationPermissionGrantedCallback);
+				screenManager.push(top);
+			}
+			top.getLifecycle().addObserver(new DefaultLifecycleObserver() {
+				@Override
+				public void onDestroy(@NonNull LifecycleOwner owner) {
+					pendingSuggestionIntent = null;
+				}
+			});
+			return true;
+		}
+		pendingSuggestionIntent = null;
+		return false;
+	}
+
+	private void processSuggestionIntent(@NonNull Intent intent) {
+		if (!AndroidUtils.isStateAtLeast(this, State.CREATED) || retainIntentUntilAccess(intent)) {
+			return;
+		}
+		OsmandApplication app = getApp();
+		if (isNavigationActive()) {
+			LOG.info("Ignoring suggestion intent: navigation is already active");
+			return;
+		}
+		String serializedName = intent.getStringExtra(CarSuggestionsHelper.EXTRA_SUGGESTION_POINT);
+		LatLon latLon = CarSuggestionsHelper.getSuggestionLatLon(intent);
+		if (Algorithms.isEmpty(serializedName) || latLon == null) {
+			LOG.error("Invalid suggestion intent: " + intent);
+			return;
+		}
+		SearchResult result = null;
+		if (intent.getBooleanExtra(CarSuggestionsHelper.EXTRA_PREVIOUS_ROUTE, false)) {
+			SearchResult previousRoute = CarSuggestionsHelper.createPreviousRouteResult(app);
+			if (previousRoute != null && MapUtils.areLatLonEqual(previousRoute.location, latLon)) {
+				result = previousRoute;
+			}
+		}
+		if (result == null) {
+			result = createHistoryResult(serializedName, latLon);
+		}
+
+		showAppOnCarScreen();
+		ScreenManager screenManager = getScreenManager();
+		screenManager.popToRoot();
+		screenManager.pushForResult(new RoutePreviewScreen(getCarContext(), settingsAction, result, true, getCardCountdownMs()), this::onRoutePreviewResult);
+	}
+
+	@NonNull
+	private SearchResult createHistoryResult(@NonNull String serializedName, @NonNull LatLon latLon) {
+		OsmandApplication app = getApp();
+		PointDescription pointDescription = PointDescription.deserializeFromString(serializedName, latLon);
+		HistoryEntry entry = app.getSearchHistoryHelper().getEntryByName(pointDescription, HistorySource.NAVIGATION);
+		if (entry == null) {
+			entry = new HistoryEntry(latLon.getLatitude(), latLon.getLongitude(), pointDescription, HistorySource.NAVIGATION);
+		}
+		SearchPhrase phrase = SearchPhrase.emptyPhrase(app.getSearchUICore().getCore().getSearchSettings());
+		SearchResult result = SearchHistoryAPI.createSearchResult(app, entry, phrase);
+		if (result.location == null) {
+			result.location = latLon;
+		}
+		return result;
+	}
+
+	private void showAppOnCarScreen() {
+		try {
+			Intent intent = new Intent().setComponent(new ComponentName(getCarContext(), NavigationCarAppService.class));
+			getCarContext().startCarApp(intent);
+		} catch (HostException | SecurityException e) {
+			LOG.error("Failed to show the app on the car screen", e);
+		}
+	}
+
+	protected long getCardCountdownMs() {
+		return RoutePreviewScreen.CARD_COUNTDOWN_MS;
+	}
+
+	private void processPendingSuggestionIntent() {
+		if (pendingSuggestionIntent != null) {
+			Intent intent = pendingSuggestionIntent;
+			pendingSuggestionIntent = null;
+			if (intent.hasExtra(CarSuggestionsHelper.EXTRA_SUGGESTION_POINT)) {
+				processSuggestionIntent(intent);
+			} else {
+				processNavigationIntent(intent);
+			}
+		}
+	}
+
+	private void onRoutePreviewResult(@Nullable Object result) {
+		if (result != null) {
+			getApp().runInUIThread(() -> {
+				if (hasStarted()) {
+					startNavigationScreen();
+				}
+			});
 		}
 	}
 
@@ -442,7 +665,7 @@ public class NavigationSession extends Session implements NavigationListener, Os
 		if (navigationScreen != null) {
 			ScreenManager screenManager = getScreenManager();
 			Screen top = screenManager.getTop();
-			if (top instanceof NavigationScreen) {
+			if (top instanceof NavigationScreen || isPlaceMenuOverNavigation(top)) {
 				return;
 			}
 		}
@@ -450,6 +673,8 @@ public class NavigationSession extends Session implements NavigationListener, Os
 			navigationScreen = new NavigationScreen(getCarContext(), settingsAction, this);
 			navigationCarSurface.setCallback(navigationScreen);
 		}
+		closeRoutePreviews();
+		closePlaceMenus();
 		getScreenManager().push(navigationScreen);
 		// navigation already started
 		if (routingHelper.isFollowingMode() && routingHelper.isRouteCalculated() && !carNavigationShouldBeActive) {
@@ -458,6 +683,39 @@ public class NavigationSession extends Session implements NavigationListener, Os
 		}
 	}
 
+
+	/**
+	 * Navigation goes on top of the stack, so a preview under it would stay alive and fit the route to the map
+	 * on every recalculation. Closing it also returns the map to the state from before the preview.
+	 */
+	private void closeRoutePreviews() {
+		if (routingHelper.isFollowingMode()) {
+			for (Screen screen : new ArrayList<>(getScreenManager().getScreenStack())) {
+				if (screen instanceof RoutePreviewScreen) {
+					screen.finish();
+				}
+			}
+		}
+	}
+
+	/**
+	 * A recalculation must not take an open place menu away from the driver: navigation is already under it.
+	 */
+	private boolean isPlaceMenuOverNavigation(@NonNull Screen top) {
+		boolean placeMenu = top instanceof BaseMapObjectScreen || top instanceof ConfirmScreen;
+		return placeMenu && getScreenManager().getScreenStack().contains(navigationScreen);
+	}
+
+	/**
+	 * A place menu left under navigation would come back after Stop.
+	 */
+	private void closePlaceMenus() {
+		for (Screen screen : new ArrayList<>(getScreenManager().getScreenStack())) {
+			if (screen instanceof BaseMapObjectScreen) {
+				screen.finish();
+			}
+		}
+	}
 
 	@Override
 	public void stopNavigation() {
@@ -506,12 +764,36 @@ public class NavigationSession extends Session implements NavigationListener, Os
 		screenManager.push(new DestinationReachedScreen(carContext));
 	}
 
+	private void updateSuggestions() {
+		if (suggestionsHelper != null && AndroidUtils.isStateAtLeast(this, State.CREATED)) {
+			suggestionsNavigationActive = isNavigationActive();
+			suggestionsHelper.update(getCarContext());
+		}
+	}
+
+	private boolean isNavigationActive() {
+		return routingHelper.isFollowingMode() || routingHelper.isPauseNavigation();
+	}
+
+	private void scheduleSuggestionsUpdate() {
+		getApp().runInUIThreadAndCancelPrevious(SUGGESTIONS_UPDATE_MSG_ID, this::updateSuggestions, SUGGESTIONS_UPDATE_DELAY_MS);
+	}
+
 	private boolean isRoutePreviewPresent() {
 		ScreenManager screenManager = getCarContext().getCarService(ScreenManager.class);
 		Collection<Screen> displayedScreens = screenManager.getScreenStack();
 		for (Screen screen : displayedScreens) {
 			if (screen instanceof RoutePreviewScreen) {
-				return screen.getLifecycle().getCurrentState().isAtLeast(State.INITIALIZED);
+				return AndroidUtils.isStateAtLeast(screen, State.INITIALIZED);
+			}
+		}
+		return false;
+	}
+
+	private boolean isCardRoutePreviewPresent() {
+		for (Screen screen : getScreenManager().getScreenStack()) {
+			if (screen instanceof RoutePreviewScreen preview && preview.hasStartCountdown()) {
+				return true;
 			}
 		}
 		return false;
@@ -522,7 +804,16 @@ public class NavigationSession extends Session implements NavigationListener, Os
 		Collection<Screen> displayedScreens = screenManager.getScreenStack();
 		for (Screen screen : displayedScreens) {
 			if (screen instanceof PrivateAccessScreen) {
-				return screen.getLifecycle().getCurrentState() == State.RESUMED;
+				return AndroidUtils.isStateAtLeast(screen, State.RESUMED);
+			}
+		}
+		return false;
+	}
+
+	private boolean isPrivateAccessScreenPresent() {
+		for (Screen screen : getScreenManager().getScreenStack()) {
+			if (screen instanceof PrivateAccessScreen) {
+				return true;
 			}
 		}
 		return false;
@@ -539,7 +830,7 @@ public class NavigationSession extends Session implements NavigationListener, Os
 
 		TargetPoint pointToNavigate = app.getTargetPointsHelper().getPointToNavigate();
 		if (app.getRoutingHelper().isRouteCalculated() && !app.getRoutingHelper().isFollowingMode()
-				&& pointToNavigate != null && !(top instanceof RoutePreviewScreen)) {
+				&& pointToNavigate != null && !(top instanceof RoutePreviewScreen) && !isCardRoutePreviewPresent()) {
 			SearchResult result = new SearchResult();
 			result.location = new LatLon(pointToNavigate.getLatitude(), pointToNavigate.getLongitude());
 			GpxFile gpxFile = app.getRoutingHelper().getCurrentGPX();
@@ -564,84 +855,8 @@ public class NavigationSession extends Session implements NavigationListener, Os
 			}
 
 			screenManager.popToRoot();
-			screenManager.pushForResult(new RoutePreviewScreen(context, settingsAction, result, false), (obj) -> {
-				if (obj != null) {
-					app.runInUIThread(() -> {
-						if (hasStarted()) {
-							startNavigationScreen();
-						}
-					});
-				}
-			});
+			screenManager.pushForResult(new RoutePreviewScreen(context, settingsAction, result, false), this::onRoutePreviewResult);
 		}
-	}
-
-	private void addLocationSourceListener() {
-		OsmandApplication app = getApp();
-		locationSourceListener = change -> {
-			removeLocationUpdates();
-			locationServiceHelper = app.createLocationServiceHelper();
-			requestLocationUpdates();
-		};
-		settings.LOCATION_SOURCE.addListener(locationSourceListener);
-	}
-
-	private void removeLocationSourceListener() {
-		settings.LOCATION_SOURCE.removeListener(locationSourceListener);
-	}
-
-	private void requestLocationUpdates() {
-		try {
-			locationServiceHelper.requestLocationUpdates(new LocationCallback() {
-				@Override
-				public void onLocationResult(@NonNull List<Location> locations) {
-					if (!locations.isEmpty()) {
-						Location location = locations.get(locations.size() - 1);
-						lastTimeGPSLocationFixed = System.currentTimeMillis();
-						if (!settings.MAP_ACTIVITY_ENABLED) {
-							locationProvider.setLocationFromService(location);
-						}
-					}
-				}
-			});
-			// try to always ask for network provide : it is faster way to find location
-			if (locationServiceHelper.isNetworkLocationUpdatesSupported()) {
-				locationServiceHelper.requestNetworkLocationUpdates(new LocationCallback() {
-					@Override
-					public void onLocationResult(@NonNull List<net.osmand.Location> locations) {
-						if (!settings.MAP_ACTIVITY_ENABLED && !locations.isEmpty() && !useOnlyGPS()) {
-							locationProvider.setLocationFromService(locations.get(locations.size() - 1));
-						}
-					}
-				});
-			}
-		} catch (SecurityException e) {
-			getApp().showToastMessage(R.string.no_location_permission);
-		} catch (IllegalArgumentException e) {
-			getApp().showToastMessage(R.string.gps_not_available);
-		}
-	}
-
-	private void removeLocationUpdates() {
-		if (locationServiceHelper != null) {
-			try {
-				locationServiceHelper.removeLocationUpdates();
-			} catch (SecurityException e) {
-				// Location service permission not granted
-			} finally {
-				lastTimeGPSLocationFixed = 0;
-			}
-		}
-	}
-
-	private boolean useOnlyGPS() {
-		if (routingHelper.isFollowingMode()) {
-			return true;
-		}
-		if (lastTimeGPSLocationFixed > 0 && (System.currentTimeMillis() - lastTimeGPSLocationFixed) < NOT_SWITCH_TO_NETWORK_WHEN_GPS_LOST_MS) {
-			return true;
-		}
-		return isRunningOnEmulator();
 	}
 
 	/**
@@ -701,6 +916,10 @@ public class NavigationSession extends Session implements NavigationListener, Os
 		}
 		carNavigationShouldBeActive = true;
 		updateCarNavigation(getApp().getLocationProvider().getLastKnownLocation());
+		getApp().runInUIThread(() -> {
+			updateSuggestions();
+			notifyScreens(BaseAndroidAutoScreen::onCarNavigationStarted);
+		});
 	}
 
 	/**
@@ -719,8 +938,21 @@ public class NavigationSession extends Session implements NavigationListener, Os
 						carNavigationShouldBeActive = false;
 						navigationManager.navigationEnded();
 					}
+					updateSuggestions();
+					notifyScreens(BaseAndroidAutoScreen::onCarNavigationStopped);
 				}
 		);
+	}
+
+	private void notifyScreens(@NonNull Consumer<BaseAndroidAutoScreen> action) {
+		if (!AndroidUtils.isStateAtLeast(this, State.CREATED)) {
+			return;
+		}
+		for (Screen screen : getScreenManager().getScreenStack()) {
+			if (screen instanceof BaseAndroidAutoScreen autoScreen && AndroidUtils.isStateAtLeast(screen, State.CREATED)) {
+				action.accept(autoScreen);
+			}
+		}
 	}
 
 	public void updateCarNavigation(Location currentLocation) {
@@ -859,7 +1091,7 @@ public class NavigationSession extends Session implements NavigationListener, Os
 
 	@Override
 	public void onRequestPrivateAccessRouting() {
-		if (routingHelper.isRouteCalculated()) {
+		if (routingHelper.isRouteCalculated() && !isPrivateAccessScreenPresent()) {
 			OsmandSettings settings = getApp().getSettings();
 			ApplicationMode appMode = routingHelper.getAppMode();
 			if (!settings.FORCE_PRIVATE_ACCESS_ROUTING_ASKED.getModeValue(appMode)) {

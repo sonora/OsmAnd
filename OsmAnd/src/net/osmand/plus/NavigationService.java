@@ -21,7 +21,6 @@ import androidx.annotation.NonNull;
 import net.osmand.Location;
 import net.osmand.PlatformUtil;
 import net.osmand.StateChangedListener;
-import net.osmand.plus.auto.NavigationCarAppService;
 import net.osmand.plus.auto.NavigationSession;
 import net.osmand.plus.helpers.LocationCallback;
 import net.osmand.plus.helpers.LocationServiceHelper;
@@ -129,6 +128,19 @@ public class NavigationService extends Service {
 		int usageIntent = intent != null ? intent.getIntExtra(USAGE_INTENT, 0) : 0;
 		if (isUsed()) {
 			LOG.info(">>>> NavigationService is used by = " + usedBy.get());
+			// A running service of a "Restricted" app is taken out of the foreground in the background.
+			// Before addUsageIntent(), so its refresh reposts what buildTopNotification() cancels.
+			OsmandApplication app = getApp();
+			NotificationHelper notificationHelper = app.getNotificationHelper();
+			Notification notification = notificationHelper.buildTopNotification(this, getNotificationType());
+			try {
+				startForeground(notification != null ? notification : notificationHelper.buildFallbackNotification());
+			} catch (Exception e) {
+				LOG.error("Failed to keep NavigationService in the foreground (usedBy=" + usedBy.get() + ")", e);
+				resetServiceState(app);
+				stopSelf();
+				return START_NOT_STICKY;
+			}
 			addUsageIntent(usageIntent);
 			return START_REDELIVER_INTENT;
 		}
@@ -142,9 +154,8 @@ public class NavigationService extends Service {
 		locationServiceHelper = app.createLocationServiceHelper();
 		app.setNavigationService(this);
 
-		NotificationType type = isUsedBy(USED_BY_NAVIGATION) ? NAVIGATION : isUsedBy(USED_BY_GPX) ? GPX : AIS;
 		NotificationHelper notificationHelper = app.getNotificationHelper();
-		Notification notification = notificationHelper.buildTopNotification(this, type);
+		Notification notification = notificationHelper.buildTopNotification(this, getNotificationType());
 
 		boolean hasNotification = notification != null;
 		if (hasNotification) {
@@ -153,6 +164,9 @@ public class NavigationService extends Service {
 			} catch (Exception e) {
 				LOG.error("Failed to start NavigationService (usedBy=" + usedBy.get() + ")", e);
 				resetServiceState(app);
+				// The service has to go down right away: a service that never reached the
+				// foreground state is killed with ForegroundServiceDidNotStartInTimeException.
+				stopSelf();
 				return START_NOT_STICKY;
 			}
 			try {
@@ -176,6 +190,11 @@ public class NavigationService extends Service {
 		}
 		requestLocationUpdates();
 		return START_REDELIVER_INTENT;
+	}
+
+	@NonNull
+	private NotificationType getNotificationType() {
+		return isUsedBy(USED_BY_NAVIGATION) ? NAVIGATION : isUsedBy(USED_BY_GPX) ? GPX : AIS;
 	}
 
 	private void startForeground(@NonNull Notification notification) {
@@ -246,9 +265,8 @@ public class NavigationService extends Service {
 				public void onLocationResult(@NonNull List<net.osmand.Location> locations) {
 					if (!locations.isEmpty()) {
 						Location location = locations.get(locations.size() - 1);
-						NavigationCarAppService navigationCarAppService = getApp().getNavigationCarAppService();
 						lastTimeGPSLocationFixed = System.currentTimeMillis();
-						if (!settings.MAP_ACTIVITY_ENABLED && navigationCarAppService == null) {
+						if (!settings.MAP_ACTIVITY_ENABLED && !getApp().getCarLocationUpdates().isActive()) {
 							locationProvider.setLocationFromService(location);
 						}
 					}
@@ -259,8 +277,7 @@ public class NavigationService extends Service {
 				locationServiceHelper.requestNetworkLocationUpdates(new LocationCallback() {
 					@Override
 					public void onLocationResult(@NonNull List<net.osmand.Location> locations) {
-						NavigationCarAppService navigationCarAppService = getApp().getNavigationCarAppService();
-						if (!settings.MAP_ACTIVITY_ENABLED && navigationCarAppService == null && !locations.isEmpty() && !useOnlyGPS()) {
+						if (!settings.MAP_ACTIVITY_ENABLED && !getApp().getCarLocationUpdates().isActive() && !locations.isEmpty() && !useOnlyGPS()) {
 							locationProvider.setLocationFromService(locations.get(locations.size() - 1));
 						}
 					}

@@ -46,7 +46,9 @@ import androidx.annotation.Nullable;
 import androidx.annotation.UiContext;
 import androidx.core.text.util.LocalePreferences;
 
+import net.osmand.Collator;
 import net.osmand.IndexConstants;
+import net.osmand.OsmAndCollator;
 import net.osmand.Period;
 import net.osmand.Period.PeriodUnit;
 import net.osmand.PlatformUtil;
@@ -76,11 +78,13 @@ import net.osmand.plus.download.IndexItem;
 import net.osmand.plus.feedback.RateUsState;
 import net.osmand.plus.helpers.AndroidUiHelper;
 import net.osmand.plus.helpers.OsmandBackupAgent;
+import net.osmand.plus.inapp.InAppPurchaseUtils;
 import net.osmand.plus.inapp.InAppPurchases.InAppPurchase.PurchaseOrigin;
 import net.osmand.plus.inapp.InAppPurchases.InAppSubscription.SubscriptionState;
-import net.osmand.plus.keyevent.devices.KeyboardDeviceProfile;
+import net.osmand.plus.keyevent.InputDevicePreferences;
 import net.osmand.plus.mapmarkers.CoordinateInputFormats.Format;
 import net.osmand.plus.settings.enums.FavoriteListSortMode;
+import net.osmand.plus.plugins.PluginsHelper;
 import net.osmand.plus.plugins.accessibility.AccessibilityMode;
 import net.osmand.plus.plugins.accessibility.RelativeDirectionStyle;
 import net.osmand.plus.plugins.rastermaps.LayerTransparencySeekbarMode;
@@ -97,8 +101,8 @@ import net.osmand.plus.settings.backend.menuitems.MainContextMenuItemsSettings;
 import net.osmand.plus.settings.backend.preferences.*;
 import net.osmand.plus.settings.backend.storages.ImpassableRoadsStorage;
 import net.osmand.plus.settings.backend.storages.IntermediatePointsStorage;
-import net.osmand.plus.settings.coordinates.CoordinateFormatIds;
 import net.osmand.plus.settings.coordinates.CoordinateFormatSettingsStorage;
+import net.osmand.plus.settings.datastorage.DataStorageHelper;
 import net.osmand.plus.settings.enums.*;
 import net.osmand.plus.utils.AndroidUtils;
 import net.osmand.plus.utils.FileUtils;
@@ -113,6 +117,7 @@ import net.osmand.shared.gpx.ColoringPurpose;
 import net.osmand.shared.obd.OBDDataComputer;
 import net.osmand.shared.palette.domain.PaletteConstants;
 import net.osmand.shared.routing.ColoringType;
+import net.osmand.shared.settings.coordinates.CoordinateFormatIds;
 import net.osmand.shared.settings.enums.AltitudeMetrics;
 import net.osmand.shared.settings.enums.AngularConstants;
 import net.osmand.shared.settings.enums.MetricsConstants;
@@ -126,6 +131,8 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 public class OsmandSettings {
 
@@ -150,7 +157,7 @@ public class OsmandSettings {
 	private Object globalPreferences;
 	private Object profilePreferences;
 	private ApplicationMode currentMode;
-	private final Map<String, OsmandPreference<?>> registeredPreferences = new LinkedHashMap<>();
+	private final Map<String, OsmandPreference<?>> registeredPreferences = new ConcurrentHashMap<>();
 
 	// cache variables
 	private final long lastTimeInternetConnectionChecked = 0;
@@ -460,8 +467,7 @@ public class OsmandSettings {
 						modeTo.setParentAppMode(modeFrom.isCustomProfile() ? modeFrom.getParent() : modeFrom);
 					}
 				} else {
-					Object copiedValue = profilePref.getModeValue(modeFrom);
-					profilePref.setModeValue(modeTo, copiedValue);
+					profilePref.copyModeValue(modeFrom, modeTo);
 				}
 			}
 		}
@@ -488,8 +494,8 @@ public class OsmandSettings {
 		}
 	}
 
-	private boolean prefCanBeCopiedOrReset(OsmandPreference pref) {
-		return pref instanceof CommonPreference && !((CommonPreference) pref).isGlobal()
+	public boolean prefCanBeCopiedOrReset(OsmandPreference<?> pref) {
+		return pref instanceof CommonPreference<?> commonPref && commonPref.canBeCopiedOrReset()
 				&& !APP_MODE_ORDER.getId().equals(pref.getId())
 				&& !APP_MODE_VERSION.getId().equals(pref.getId());
 	}
@@ -902,7 +908,19 @@ public class OsmandSettings {
 
 	public static final String NUMBER_OF_FREE_DOWNLOADS_ID = "free_downloads_v3";
 
-	private final OsmandPreference<String> PLUGINS = new StringPreference(this, "enabled_plugins", "").makeGlobal().makeShared();
+	private final OsmandPreference<String> PLUGINS = new StringPreference(this, "enabled_plugins", "") {
+		@Override
+		public boolean writeToJson(@NonNull JSONObject json, @Nullable ApplicationMode appMode) throws JSONException {
+			if (appMode != null) {
+				return super.writeToJson(json, appMode);
+			}
+			// iOS interprets missing IDs as disabled, so defaults must be exported too.
+			Set<String> plugins = getPlugins();
+			plugins.addAll(PluginsHelper.getDefaultEnabledPluginIds(plugins));
+			json.put(getId(), TextUtils.join(",", plugins));
+			return true;
+		}
+	}.makeGlobal().makeShared();
 
 	public Set<String> getEnabledPlugins() {
 		String plugs = PLUGINS.get();
@@ -974,7 +992,7 @@ public class OsmandSettings {
 	public final CommonPreference<DataSourceType> WIKI_DATA_SOURCE_TYPE = new EnumStringPreference<>(this, "wiki_data_source_type", DataSourceType.ONLINE, DataSourceType.values()) {
 		@Override
 		public DataSourceType getProfileDefaultValue(@Nullable ApplicationMode mode) {
-			boolean paidVersion = Version.isPaidVersion(getContext());
+			boolean paidVersion = InAppPurchaseUtils.isPaidVersion(getContext());
 			return paidVersion ? DataSourceType.OFFLINE : DataSourceType.ONLINE;
 		}
 	}.makeGlobal().makeShared();
@@ -1180,8 +1198,8 @@ public class OsmandSettings {
 
 	public LatLon getLastStartPoint() {
 		if (settingsAPI.contains(globalPreferences, LAST_START_LAT) && settingsAPI.contains(globalPreferences, LAST_START_LON)) {
-			return new LatLon(settingsAPI.getFloat(globalPreferences, LAST_START_LAT, 0),
-					settingsAPI.getFloat(globalPreferences, LAST_START_LON, 0));
+			return new LatLon(settingsAPI.getDouble(globalPreferences, LAST_START_LAT, 0),
+					settingsAPI.getDouble(globalPreferences, LAST_START_LON, 0));
 		}
 		return null;
 	}
@@ -1195,8 +1213,8 @@ public class OsmandSettings {
 	}
 
 	public boolean setLastStartPoint(double lat, double lon) {
-		return settingsAPI.edit(globalPreferences).putFloat(LAST_START_LAT, (float) lat).
-				putFloat(LAST_START_LON, (float) lon).commit();
+		return settingsAPI.edit(globalPreferences).putDouble(LAST_START_LAT, lat).
+				putDouble(LAST_START_LON, lon).commit();
 	}
 
 	public final OsmandPreference<SpeedConstants> SPEED_SYSTEM = new EnumStringPreference<SpeedConstants>(this,
@@ -1252,16 +1270,36 @@ public class OsmandSettings {
 	public TemperatureUnit getTemperatureUnit(@NonNull ApplicationMode appMode) {
 		TemperatureUnitsMode unitsMode = UNIT_OF_TEMPERATURE.getModeValue(appMode);
 		if (unitsMode == TemperatureUnitsMode.SYSTEM_DEFAULT) {
-			try {
-				String unit = LocalePreferences.getTemperatureUnit();
-				boolean fahrenheit = Algorithms.stringsEqual(unit, LocalePreferences.TemperatureUnit.FAHRENHEIT);
-				return fahrenheit ? TemperatureUnit.FAHRENHEIT : TemperatureUnit.CELSIUS;
-			} catch (IllegalArgumentException e) {
-				LOG.error(e);
-				return TemperatureUnit.CELSIUS;
-			}
+			return getSystemTemperatureUnit();
 		}
 		return unitsMode.getTemperatureUnit();
+	}
+
+	private record SystemTemperatureUnit(@NonNull Locale locale, @NonNull TemperatureUnit unit) {
+	}
+
+	@Nullable
+	private volatile SystemTemperatureUnit systemTemperatureUnit;
+
+	// Asked on every map frame by the weather layers, while the ICU lookup behind it is slow
+	@NonNull
+	private TemperatureUnit getSystemTemperatureUnit() {
+		Locale locale = Locale.getDefault(Locale.Category.FORMAT);
+		SystemTemperatureUnit cached = systemTemperatureUnit;
+		if (cached != null && cached.locale().equals(locale)) {
+			return cached.unit();
+		}
+		TemperatureUnit unit;
+		try {
+			String value = LocalePreferences.getTemperatureUnit();
+			boolean fahrenheit = Algorithms.stringsEqual(value, LocalePreferences.TemperatureUnit.FAHRENHEIT);
+			unit = fahrenheit ? TemperatureUnit.FAHRENHEIT : TemperatureUnit.CELSIUS;
+		} catch (IllegalArgumentException e) {
+			LOG.error(e);
+			unit = TemperatureUnit.CELSIUS;
+		}
+		systemTemperatureUnit = new SystemTemperatureUnit(locale, unit);
+		return unit;
 	}
 
 	// fuel tank capacity stored in litres
@@ -1304,6 +1342,12 @@ public class OsmandSettings {
 
 	public final OsmandPreference<Float> MAX_SPEED = new FloatPreference(this,
 			"max_speed", 0f).makeProfile().cache();
+
+	public final CommonPreference<Boolean> ETA_USE_AVERAGE_SPEED = new BooleanPreference(this,
+			"eta_use_average_speed", false).makeProfile().cache();
+
+	public final CommonPreference<Long> ETA_AVERAGE_SPEED_INTERVAL = new LongPreference(this,
+			"eta_average_speed_interval", 15 * 60 * 1000L).makeProfile().cache();
 
 	public final CommonPreference<String> ICON_RES_NAME = new StringPreference(this, "app_mode_icon_res_name", "ic_world_globe_dark") {
 		@Override
@@ -1456,6 +1500,7 @@ public class OsmandSettings {
 	public final OsmandPreference<Boolean> USE_MAGNETIC_FIELD_SENSOR_COMPASS = new BooleanPreference(this, "use_magnetic_field_sensor_compass", false).makeProfile().cache();
 	public final OsmandPreference<Boolean> USE_KALMAN_FILTER_FOR_COMPASS = new BooleanPreference(this, "use_kalman_filter_compass", true).makeProfile().cache();
 	public final OsmandPreference<Boolean> USE_VOLUME_BUTTONS_AS_ZOOM = new BooleanPreference(this, "use_volume_buttons_as_zoom", false).makeProfile().cache();
+	public final OsmandPreference<Integer> PINCH_ZOOM_INERTIA_DURATION_MS = new IntPreference(this, "pinch_zoom_inertia_duration_ms", 250).makeProfile().cache();
 
 	public final CommonPreference<Boolean> PRECISE_DISTANCE_NUMBERS = new BooleanPreference(this, "precise_distance_numbers", true).makeProfile().cache();
 
@@ -1473,12 +1518,25 @@ public class OsmandSettings {
 	public final OsmandPreference<Integer> SEND_ANONYMOUS_DATA_REQUESTS_COUNT = new IntPreference(this, "send_anonymous_data_requests_count", 0).makeGlobal().cache();
 	public final OsmandPreference<Integer> SEND_ANONYMOUS_DATA_LAST_REQUEST_NS = new IntPreference(this, "send_anonymous_data_last_request_ns", -1).makeGlobal().cache();
 
+	// a heap histogram is collected by itself when the heap grows past what a healthy session
+	// needs, so that a report from a device in trouble says what the heap was made of.
+	// Off by default: the dump stops every thread for 5-7 s and ends in an ANR when the screen is touched
+	public final OsmandPreference<Boolean> AUTO_HEAP_HISTOGRAM = new BooleanPreference(this, "auto_heap_histogram", false).makeGlobal().makeShared().cache();
+
+	// timestamp of the newest system crash (ANR, native) the crash dialog was already shown for
+	public final OsmandPreference<Long> LAST_SHOWN_SYSTEM_CRASH_TIME = new LongPreference(this, "last_shown_system_crash_time", 0).makeGlobal();
+
+	// hash of the release notes the "What's new" dialog was already shown for
+	public final OsmandPreference<String> LAST_SHOWN_RELEASE_NOTES = new StringPreference(this, "last_shown_release_notes", "").makeGlobal();
+
 	public final OsmandPreference<Boolean> SEND_UNIQUE_USER_IDENTIFIER = new BooleanPreference(this, "send_unique_user_identifier", true).makeGlobal().cache();
 
 	public final CommonPreference<LocationSource> LOCATION_SOURCE = new EnumStringPreference<>(this, "location_source",
 			Version.isGooglePlayEnabled() ? GOOGLE_PLAY_SERVICES : ANDROID_API, LocationSource.values()).makeGlobal().makeShared();
 
 	public final OsmandPreference<Boolean> MAP_EMPTY_STATE_ALLOWED = new BooleanPreference(this, "map_empty_state_allowed", false).makeProfile().cache();
+	public final OsmandPreference<Boolean> FULLSCREEN_HIDE_STATUS_BAR = new BooleanPreference(this, "fullscreen_hide_status_bar", false).makeProfile().cache();
+	public final OsmandPreference<Boolean> FULLSCREEN_HIDE_NAVIGATION_BAR = new BooleanPreference(this, "fullscreen_hide_navigation_bar", true).makeProfile().cache();
 
 	public final OsmandPreference<Boolean> FIXED_NORTH_MAP = new BooleanPreference(this, "fix_north_map", false).makeProfile().cache();
 
@@ -1498,7 +1556,7 @@ public class OsmandSettings {
 
 	public final OsmandPreference<Boolean> ONLINE_PHOTOS_ROW_COLLAPSED = new BooleanPreference(this, "online_photos_menu_collapsed", true).makeGlobal();
 	public final OsmandPreference<Boolean> EXPLORE_NEARBY_ITEMS_ROW_COLLAPSED = new BooleanPreference(this, "explore_nearby_items_menu_collapsed", true).makeGlobal();
-	public final OsmandPreference<Boolean> EXPLORE_HISTORY_ROW_COLLAPSED = new BooleanPreference(this, "explore_history_menu_collapsed", true).makeGlobal();
+	public final OsmandPreference<Boolean> EXPLORE_HISTORY_ROW_COLLAPSED = new BooleanPreference(this, "explore_history_menu_collapsed", false).makeGlobal();
 	public final OsmandPreference<Boolean> ATTACHED_MEDIA_ROW_COLLAPSED = new BooleanPreference(this, "attached_media_menu_collapsed", true).makeGlobal();
 	public final OsmandPreference<Boolean> WEBGL_SUPPORTED = new BooleanPreference(this, "webgl_supported", true).makeGlobal();
 
@@ -1524,6 +1582,10 @@ public class OsmandSettings {
 	public static final String BILLING_USER_DONATION_NONE_PARAMETER = "none";
 
 	public final OsmandPreference<Boolean> INAPPS_READ = new BooleanPreference(this, "inapps_read", false).makeGlobal();
+	public static final String INSTALL_REFERRER_ID = "install_referrer";
+	public static final String INSTALL_REFERRER_CHECKED_ID = "install_referrer_checked";
+	public final OsmandPreference<String> INSTALL_REFERRER = new StringPreference(this, INSTALL_REFERRER_ID, "").makeGlobal();
+	public final OsmandPreference<Boolean> INSTALL_REFERRER_CHECKED = new BooleanPreference(this, INSTALL_REFERRER_CHECKED_ID, false).makeGlobal();
 
 	public final OsmandPreference<String> BILLING_USER_ID = new StringPreference(this, "billing_user_id", "").makeGlobal();
 	public final OsmandPreference<String> BILLING_USER_TOKEN = new StringPreference(this, "billing_user_token", "").makeGlobal();
@@ -1552,18 +1614,26 @@ public class OsmandSettings {
 
 	public final OsmandPreference<String> BACKUP_USER_EMAIL = new StringPreference(this, "backup_user_email", "").makeGlobal();
 	public final OsmandPreference<String> BACKUP_USER_ID = new StringPreference(this, "backup_user_id", "").makeGlobal();
-	public final OsmandPreference<String> BACKUP_DEVICE_ID = new StringPreference(this, "backup_device_id", "").makeGlobal();
+	public static final String BACKUP_DEVICE_ID_ID = "backup_device_id";
+	public final OsmandPreference<String> BACKUP_DEVICE_ID = new StringPreference(this, BACKUP_DEVICE_ID_ID, "").makeGlobal();
 	public final OsmandPreference<String> BACKUP_NATIVE_DEVICE_ID = new StringPreference(this, "backup_native_device_id", "").makeGlobal();
-	public final OsmandPreference<String> BACKUP_ACCESS_TOKEN = new StringPreference(this, "backup_access_token", "").makeGlobal();
+	public static final String BACKUP_ACCESS_TOKEN_ID = "backup_access_token";
+	public final OsmandPreference<String> BACKUP_ACCESS_TOKEN = new StringPreference(this, BACKUP_ACCESS_TOKEN_ID, "").makeGlobal();
 	public final OsmandPreference<String> BACKUP_ACCESS_TOKEN_UPDATE_TIME = new StringPreference(this, "backup_access_token_update_time", "").makeGlobal();
 
-	public final OsmandPreference<String> BACKUP_PROMOCODE = new StringPreference(this, "backup_promocode", "").makeGlobal();
-	public final OsmandPreference<Boolean> BACKUP_PURCHASE_ACTIVE = new BooleanPreference(this, "backup_promocode_active", false).makeGlobal();
+	public static final String BACKUP_PROMOCODE_ID = "backup_promocode";
+	public final OsmandPreference<String> BACKUP_PROMOCODE = new StringPreference(this, BACKUP_PROMOCODE_ID, "").makeGlobal();
+	public static final String BACKUP_PURCHASE_ACTIVE_ID = "backup_promocode_active";
+	public final OsmandPreference<Boolean> BACKUP_PURCHASE_ACTIVE = new BooleanPreference(this, BACKUP_PURCHASE_ACTIVE_ID, false).makeGlobal();
+	public static final String BACKUP_FREE_ACCOUNT_TIME_ID = "backup_free_account_time";
+	public final OsmandPreference<Long> BACKUP_FREE_ACCOUNT_TIME = new LongPreference(this, BACKUP_FREE_ACCOUNT_TIME_ID, 0L).makeGlobal();
 	public final OsmandPreference<Long> BACKUP_PURCHASE_START_TIME = new LongPreference(this, "promo_website_start_time", 0L).makeGlobal();
 	public final OsmandPreference<Long> BACKUP_PURCHASE_EXPIRE_TIME = new LongPreference(this, "promo_website_expire_time", 0L).makeGlobal();
 	public final CommonPreference<SubscriptionState> BACKUP_PURCHASE_STATE = new EnumStringPreference<>(this, "promo_website_state", SubscriptionState.UNDEFINED, SubscriptionState.values()).makeGlobal();
-	public final CommonPreference<PurchaseOrigin> BACKUP_SUBSCRIPTION_ORIGIN = new EnumStringPreference<>(this, "backup_subscription_origin", PurchaseOrigin.UNDEFINED, PurchaseOrigin.values()).makeGlobal();
-	public final CommonPreference<String> BACKUP_SUBSCRIPTION_SKU = new StringPreference(this, "backup_subscription_sku", null).makeGlobal();
+	public static final String BACKUP_SUBSCRIPTION_ORIGIN_ID = "backup_subscription_origin";
+	public final CommonPreference<PurchaseOrigin> BACKUP_SUBSCRIPTION_ORIGIN = new EnumStringPreference<>(this, BACKUP_SUBSCRIPTION_ORIGIN_ID, PurchaseOrigin.UNDEFINED, PurchaseOrigin.values()).makeGlobal();
+	public static final String BACKUP_SUBSCRIPTION_SKU_ID = "backup_subscription_sku";
+	public final CommonPreference<String> BACKUP_SUBSCRIPTION_SKU = new StringPreference(this, BACKUP_SUBSCRIPTION_SKU_ID, null).makeGlobal();
 	public final OsmandPreference<Period.PeriodUnit> BACKUP_PURCHASE_PERIOD = new EnumStringPreference<>(this, "backup_purchase_period", null, PeriodUnit.values()).makeGlobal();
 
 	public final OsmandPreference<Long> FAVORITES_LAST_UPLOADED_TIME = new LongPreference(this, "favorites_last_uploaded_time", 0L).makeGlobal();
@@ -1647,8 +1717,10 @@ public class OsmandSettings {
 		return PROXY_HOST.get() != null && PROXY_PORT.get() > 0 && ENABLE_PROXY.get();
 	}
 
-	public final CommonPreference<String> USER_ANDROID_ID = new StringPreference(this, "user_android_id", "").makeGlobal();
-	public final CommonPreference<Long> USER_ANDROID_ID_EXPIRED_TIME = new LongPreference(this, "user_android_id_expired_time", 0).makeGlobal();
+	public static final String USER_ANDROID_ID_ID = "user_android_id";
+	public static final String USER_ANDROID_ID_EXPIRED_TIME_ID = "user_android_id_expired_time";
+	public final CommonPreference<String> USER_ANDROID_ID = new StringPreference(this, USER_ANDROID_ID_ID, "").makeGlobal();
+	public final CommonPreference<Long> USER_ANDROID_ID_EXPIRED_TIME = new LongPreference(this, USER_ANDROID_ID_EXPIRED_TIME_ID, 0).makeGlobal();
 
 
 	public final CommonPreference<Boolean> SAVE_GLOBAL_TRACK_TO_GPX = new BooleanPreference(this, "save_global_track_to_gpx", false).makeGlobal().cache();
@@ -1771,6 +1843,7 @@ public class OsmandSettings {
 	public final OsmandPreference<Boolean> GPX_ROUTE_CALC = new BooleanPreference(this, "calc_gpx_route", false).makeGlobal().makeShared().cache();
 	public final OsmandPreference<Integer> GPX_SEGMENT_INDEX = new IntPreference(this, "gpx_route_segment", -1).makeGlobal().cache();
 	public final OsmandPreference<Integer> GPX_ROUTE_INDEX = new IntPreference(this, "gpx_route_index", -1).makeGlobal().cache();
+	public final OsmandPreference<Boolean> GPX_ROUTE_REVERSE = new BooleanPreference(this, "gpx_route_reverse", false).makeGlobal().cache();
 	public final OsmandPreference<Boolean> GPX_PASS_WHOLE_ROUTE = new BooleanPreference(this, "gpx_pass_whole_route", false).makeGlobal().makeShared().cache();
 	public final OsmandPreference<ReverseTrackStrategy> GPX_REVERSE_STRATEGY =
 			new EnumStringPreference<>(this, "gpx_reverse_strategy", ReverseTrackStrategy.RECALCULATE_ALL_ROUTE_POINTS, ReverseTrackStrategy.values()).makeGlobal().makeShared().cache();
@@ -1790,6 +1863,7 @@ public class OsmandSettings {
 			"current_track_route_info_attribute", null);
 	public final CommonPreference<String> CURRENT_TRACK_WIDTH = new StringPreference(this, "current_track_width", "").makeGlobal().makeShared().cache();
 	public final CommonPreference<Boolean> CURRENT_TRACK_SHOW_ARROWS = new BooleanPreference(this, "current_track_show_arrows", false).makeGlobal().makeShared().cache();
+	public final CommonPreference<String> CURRENT_TRACK_LINE_STYLE = new StringPreference(this, "current_track_line_style", "solid").makeGlobal().makeShared().cache();
 	public final CommonPreference<Boolean> CURRENT_TRACK_SHOW_START_FINISH = new BooleanPreference(this, "current_track_show_start_finish", true).makeGlobal().makeShared().cache();
 	public final CommonPreference<String> CURRENT_TRACK_3D_VISUALIZATION_TYPE = new StringPreference(this, "currentTrackVisualization3dByType", "none").makeGlobal().makeShared().cache();
 	public final CommonPreference<String> CURRENT_TRACK_3D_WALL_COLORING_TYPE = new StringPreference(this, "currentTrackVisualization3dWallColorType", "none").makeGlobal().makeShared().cache();
@@ -2028,6 +2102,8 @@ public class OsmandSettings {
 		VOICE_PROMPT_DELAY[5] = new IntPreference(this, "voice_prompt_delay_5", 0).makeGlobal().makeShared().cache();    /*AudioManager.STREAM_NOTIFICATION*/
 	}
 
+	public final OsmandPreference<Boolean> SPEAK_STREET_NAMES_BY_LOCAL_VOICE = new BooleanPreference(this, "speak_street_names_by_local_voice", false).makeGlobal().makeShared().cache();
+
 	public final OsmandPreference<Boolean> DISPLAY_TTS_UTTERANCE = new BooleanPreference(this, "display_tts_utterance", false).makeGlobal().makeShared();
 
 	public final CommonPreference<Boolean> MAP_ONLINE_DATA = new BooleanPreference(this, "map_online_data", false).makeProfile();
@@ -2058,13 +2134,13 @@ public class OsmandSettings {
 	public final CommonPreference<LayerTransparencySeekbarMode> LAYER_TRANSPARENCY_SEEKBAR_MODE =
 			new EnumStringPreference<>(this, "layer_transparency_seekbar_mode", LayerTransparencySeekbarMode.UNDEFINED, LayerTransparencySeekbarMode.values());
 
-	public final CommonPreference<String> MAP_OVERLAY_PREVIOUS = new StringPreference(this, "map_overlay_previous", null).makeGlobal().cache();
+	public final CommonPreference<String> MAP_OVERLAY_PREVIOUS = new StringPreference(this, "map_overlay_previous", null).makeProfile().cache();
 
-	public final CommonPreference<String> MAP_UNDERLAY_PREVIOUS = new StringPreference(this, "map_underlay_previous", null).makeGlobal().cache();
+	public final CommonPreference<String> MAP_UNDERLAY_PREVIOUS = new StringPreference(this, "map_underlay_previous", null).makeProfile().cache();
 
 	public CommonPreference<String> PREVIOUS_INSTALLED_VERSION = new StringPreference(this, "previous_installed_version", "").makeGlobal();
 
-	public final OsmandPreference<Boolean> USE_SPATIAL_TEXT_SEARCH = new BooleanPreference(this, "use_spatial_text_search", false).makeGlobal().makeShared().cache();
+	public final OsmandPreference<Boolean> USE_SPATIAL_TEXT_SEARCH = new BooleanPreference(this, "use_spatial_search", true).makeGlobal().makeShared().cache();
 	public final OsmandPreference<Boolean> SHOULD_SHOW_FREE_VERSION_BANNER = new BooleanPreference(this, "should_show_free_version_banner", false).makeGlobal().makeShared().cache();
 	public final OsmandPreference<Boolean> SHOULD_SHOW_DISCOUNT_BOTTOM_SHEET = new BooleanPreference(this, "should_show_discount_bottom_sheet", false).makeGlobal().makeShared().cache();
 
@@ -2160,8 +2236,11 @@ public class OsmandSettings {
 
 	public final OsmandPreference<Boolean> ANIMATE_MY_LOCATION = new BooleanPreference(this, "animate_my_location", true).makeProfile().cache();
 
-	public final OsmandPreference<String> EXTERNAL_INPUT_DEVICE = new StringPreference(this, "selected_external_input_device", KeyboardDeviceProfile.ID).makeProfile();
-	public final CommonPreference<String> CUSTOM_EXTERNAL_INPUT_DEVICES = new StringPreference(this, "custom_external_input_devices", "").makeProfile();
+	public final OsmandPreference<String> EXTERNAL_INPUT_DEVICE = InputDevicePreferences.createSelectedDevicePreference(this);
+	public final CommonPreference<String> CUSTOM_EXTERNAL_INPUT_DEVICES = InputDevicePreferences.createGlobalDevicesPreference(this);
+	// Per-profile list used before custom devices became global, still read from old exports and old clients
+	public final CommonPreference<String> LEGACY_CUSTOM_EXTERNAL_INPUT_DEVICES = InputDevicePreferences.createLegacyDevicesPreference(this);
+	public final CommonPreference<String> MERGED_LEGACY_INPUT_DEVICES = new StringPreference(this, "merged_legacy_external_input_devices", "").makeGlobal();
 	public final OsmandPreference<Boolean> EXTERNAL_INPUT_DEVICE_ENABLED = new BooleanPreference(this, "external_input_device_enabled", true).makeProfile();
 
 	public final OsmandPreference<Boolean> ROUTE_MAP_MARKERS_START_MY_LOC = new BooleanPreference(this, "route_map_markers_start_my_loc", false).makeGlobal().makeShared().cache();
@@ -2214,7 +2293,12 @@ public class OsmandSettings {
 	public String getTileSourceTitle(@NonNull String fileName) {
 		if (fileName.endsWith(SQLITE_EXT)) {
 			ITileSource tileSource = getTileSourceByName(fileName, false);
-			return getTileSourceTitle(tileSource, fileName);
+			String title = getTileSourceTitle(tileSource, fileName);
+			if (tileSource instanceof SQLiteTileSource) {
+				// Created only to read the title, nothing else closes its database
+				((SQLiteTileSource) tileSource).closeConnection();
+			}
+			return title;
 		}
 		return fileName;
 	}
@@ -2255,22 +2339,90 @@ public class OsmandSettings {
 		return null;
 	}
 
+	// code points outside the Basic Multilingual Plane, variation selectors and the zero width joiner
+	private static final Pattern EMOJI_CHARS = Pattern.compile("[\\x{10000}-\\x{10FFFF}\\uFE0E\\uFE0F\\u200D]");
+	private static final Pattern NON_ASCII_CHARS = Pattern.compile("[^\\x20-\\x7E]");
+
 	public boolean installTileSource(TileSourceTemplate toInstall) {
+		String name = toInstall.getName();
+		if (Algorithms.isEmpty(name)) {
+			return false;
+		}
 		File tPath = ctx.getAppPath(IndexConstants.TILES_INDEX_DIR);
-		File dir = new File(tPath, toInstall.getName());
-		dir.mkdirs();
-		if (dir.exists() && dir.isDirectory()) {
-			try {
-				TileSourceManager.createMetaInfoFile(dir, toInstall, true);
-			} catch (IOException e) {
-				return false;
+		// FAT/exFAT cards may reject some characters: try the name as is, without emoji, then ASCII only
+		String[] candidates = {name,
+				Algorithms.sanitizeFileName(EMOJI_CHARS.matcher(name).replaceAll("")),
+				Algorithms.sanitizeFileName(NON_ASCII_CHARS.matcher(name).replaceAll(""))};
+		for (String candidate : candidates) {
+			if (!isUsableTileSourceFolderName(candidate)) {
+				continue;
+			}
+			File dir = new File(tPath, candidate);
+			dir.mkdirs();
+			if (dir.isDirectory()) {
+				toInstall.setName(candidate);
+				try {
+					TileSourceManager.createMetaInfoFile(dir, toInstall, true);
+					return true;
+				} catch (IOException e) {
+					LOG.error("Cannot write tile source metainfo: " + dir, e);
+					return false;
+				}
 			}
 		}
-		return true;
+		LOG.error("Cannot create tile source folder for '" + name + "'");
+		return false;
+	}
+
+	// "." would be the tiles folder itself and "/" would create a nested folder
+	private static boolean isUsableTileSourceFolderName(@NonNull String name) {
+		return !name.isEmpty() && !name.startsWith(".") && !name.contains("/");
 	}
 
 	public Map<String, String> getTileSourceEntries() {
 		return getTileSourceEntries(true);
+	}
+
+	// Map source, overlay and underlay lists: A-Z by title, equal titles by full title, then by key.
+	// Most server sources start with an emoji, so a leading emoji is ignored when comparing:
+	// otherwise all of them come first, grouped by emoji, before the titles that start with a letter.
+	@NonNull
+	public Map<String, String> getTileSourceEntriesSortedByTitle() {
+		List<Map.Entry<String, String>> entries = new ArrayList<>(getTileSourceEntries().entrySet());
+		Collator collator = OsmAndCollator.primaryCollator();
+		entries.sort((e1, e2) -> {
+			int result = collator.compare(skipLeadingEmoji(e1.getValue()), skipLeadingEmoji(e2.getValue()));
+			if (result == 0) {
+				result = collator.compare(e1.getValue(), e2.getValue());
+			}
+			return result != 0 ? result : e1.getKey().compareTo(e2.getKey());
+		});
+		Map<String, String> sorted = new LinkedHashMap<>();
+		for (Map.Entry<String, String> entry : entries) {
+			sorted.put(entry.getKey(), entry.getValue());
+		}
+		return sorted;
+	}
+
+	// Skips leading emoji (flags, variation selectors, ZWJ sequences) and the spaces after them.
+	// ASCII prefixes such as "=" stay: users put them in front of their own maps to keep them on top.
+	// Character types are used because UProperty.EMOJI needs API 28. Unassigned code points count too:
+	// newer emoji are unassigned on older Android versions.
+	@NonNull
+	private static String skipLeadingEmoji(@NonNull String title) {
+		int start = 0;
+		while (start < title.length()) {
+			int codePoint = title.codePointAt(start);
+			int type = Character.getType(codePoint);
+			boolean emoji = codePoint > 0x7F && (type == Character.OTHER_SYMBOL || type == Character.MODIFIER_SYMBOL
+					|| type == Character.NON_SPACING_MARK || type == Character.ENCLOSING_MARK
+					|| type == Character.FORMAT || type == Character.UNASSIGNED);
+			if (!emoji && !(start > 0 && Character.isWhitespace(codePoint))) {
+				break;
+			}
+			start += Character.charCount(codePoint);
+		}
+		return title.substring(start);
 	}
 
 	public Map<String, String> getTileSourceEntries(boolean sqlite) {
@@ -2328,6 +2480,7 @@ public class OsmandSettings {
 	public static final int EXTERNAL_STORAGE_TYPE_INTERNAL_FILE = 2; // ctx.getFilesDir()
 	public static final int EXTERNAL_STORAGE_TYPE_OBB = 3; // ctx.getObbDirs
 	public static final int EXTERNAL_STORAGE_TYPE_SPECIFIED = 4;
+	public static final int EXTERNAL_STORAGE_TYPE_MEDIA = 5; // ctx.getExternalMediaDirs()
 
 	public final OsmandPreference<Long> OSMAND_USAGE_SPACE = new LongPreference(this, "osmand_usage_space", 0).makeGlobal();
 
@@ -2384,7 +2537,8 @@ public class OsmandSettings {
 		int type = settingsAPI.getInt(globalPreferences, EXTERNAL_STORAGE_DIR_TYPE_V19, -1);
 		File location = getDefaultLocationV19();
 		if (type == -1) {
-			if (FileUtils.isWritable(location)) {
+			if (!DataStorageHelper.isSharedStorageDirectory(location, getDefaultInternalStorage())
+					|| FileUtils.isWritable(location)) {
 				if (tp != null) {
 					tp.value = settingsAPI.contains(globalPreferences, EXTERNAL_STORAGE_DIR_V19) ?
 							EXTERNAL_STORAGE_TYPE_SPECIFIED :
@@ -2497,8 +2651,8 @@ public class OsmandSettings {
 	public static final String MAP_ZOOM_TO_SHOW = "map_zoom_to_show";
 
 	public LatLon getLastKnownMapLocation() {
-		float lat = settingsAPI.getFloat(globalPreferences, LAST_KNOWN_MAP_LAT, 0);
-		float lon = settingsAPI.getFloat(globalPreferences, LAST_KNOWN_MAP_LON, 0);
+		double lat = settingsAPI.getDouble(globalPreferences, LAST_KNOWN_MAP_LAT, 0);
+		double lon = settingsAPI.getDouble(globalPreferences, LAST_KNOWN_MAP_LON, 0);
 		return new LatLon(lat, lon);
 	}
 
@@ -2510,8 +2664,8 @@ public class OsmandSettings {
 		if (!settingsAPI.contains(globalPreferences, MAP_LAT_TO_SHOW)) {
 			return null;
 		}
-		float lat = settingsAPI.getFloat(globalPreferences, MAP_LAT_TO_SHOW, 0);
-		float lon = settingsAPI.getFloat(globalPreferences, MAP_LON_TO_SHOW, 0);
+		double lat = settingsAPI.getDouble(globalPreferences, MAP_LAT_TO_SHOW, 0);
+		double lon = settingsAPI.getDouble(globalPreferences, MAP_LON_TO_SHOW, 0);
 		settingsAPI.edit(globalPreferences).remove(MAP_LAT_TO_SHOW).commit();
 		return new LatLon(lat, lon);
 	}
@@ -2563,8 +2717,8 @@ public class OsmandSettings {
 			toShow = historyObject.getObject();
 		}
 		SettingsEditor edit = settingsAPI.edit(globalPreferences);
-		edit.putFloat(MAP_LAT_TO_SHOW, (float) latitude);
-		edit.putFloat(MAP_LON_TO_SHOW, (float) longitude);
+		edit.putDouble(MAP_LAT_TO_SHOW, latitude);
+		edit.putDouble(MAP_LON_TO_SHOW, longitude);
 		if (pointDescription != null) {
 			edit.putString(MAP_LABEL_TO_SHOW, PointDescription.serializeToString(pointDescription));
 		} else {
@@ -2594,8 +2748,8 @@ public class OsmandSettings {
 	// Do not use that method if you want to show point on map. Use setMapLocationToShow
 	public void setLastKnownMapLocation(LatLon mapLocation) {
 		SettingsEditor edit = settingsAPI.edit(globalPreferences);
-		edit.putFloat(LAST_KNOWN_MAP_LAT, (float) mapLocation.getLatitude());
-		edit.putFloat(LAST_KNOWN_MAP_LON, (float) mapLocation.getLongitude());
+		edit.putDouble(LAST_KNOWN_MAP_LAT, mapLocation.getLatitude());
+		edit.putDouble(LAST_KNOWN_MAP_LON, mapLocation.getLongitude());
 		edit.commit();
 	}
 
@@ -2665,7 +2819,9 @@ public class OsmandSettings {
 	}
 
 	public float getLastKnownMapElevation(@NonNull ApplicationMode appMode) {
-		return getLastKnownMapElevationPref().getModeValue(appMode);
+		CommonPreference<Float> preference = getLastKnownMapElevationPref();
+		float elevation = preference.getModeValue(appMode);
+		return Float.isNaN(elevation) ? preference.getProfileDefaultValue(appMode) : elevation;
 	}
 
 	public void setLastKnownMapElevation(float elevation) {
@@ -2710,16 +2866,16 @@ public class OsmandSettings {
 
 	public void backupPointToStart() {
 		settingsAPI.edit(globalPreferences)
-				.putFloat(START_POINT_LAT_BACKUP, settingsAPI.getFloat(globalPreferences, START_POINT_LAT, 0))
-				.putFloat(START_POINT_LON_BACKUP, settingsAPI.getFloat(globalPreferences, START_POINT_LON, 0))
+				.putDouble(START_POINT_LAT_BACKUP, settingsAPI.getDouble(globalPreferences, START_POINT_LAT, 0))
+				.putDouble(START_POINT_LON_BACKUP, settingsAPI.getDouble(globalPreferences, START_POINT_LON, 0))
 				.putString(START_POINT_DESCRIPTION_BACKUP, settingsAPI.getString(globalPreferences, START_POINT_DESCRIPTION, ""))
 				.commit();
 	}
 
 	private void backupPointToNavigate() {
 		settingsAPI.edit(globalPreferences)
-				.putFloat(POINT_NAVIGATE_LAT_BACKUP, settingsAPI.getFloat(globalPreferences, POINT_NAVIGATE_LAT, 0))
-				.putFloat(POINT_NAVIGATE_LON_BACKUP, settingsAPI.getFloat(globalPreferences, POINT_NAVIGATE_LON, 0))
+				.putDouble(POINT_NAVIGATE_LAT_BACKUP, settingsAPI.getDouble(globalPreferences, POINT_NAVIGATE_LAT, 0))
+				.putDouble(POINT_NAVIGATE_LON_BACKUP, settingsAPI.getDouble(globalPreferences, POINT_NAVIGATE_LON, 0))
 				.putString(POINT_NAVIGATE_DESCRIPTION_BACKUP, settingsAPI.getString(globalPreferences, POINT_NAVIGATE_DESCRIPTION, ""))
 				.commit();
 	}
@@ -2741,11 +2897,11 @@ public class OsmandSettings {
 
 	public void restoreTargetPoints() {
 		settingsAPI.edit(globalPreferences)
-				.putFloat(START_POINT_LAT, settingsAPI.getFloat(globalPreferences, START_POINT_LAT_BACKUP, 0))
-				.putFloat(START_POINT_LON, settingsAPI.getFloat(globalPreferences, START_POINT_LON_BACKUP, 0))
+				.putDouble(START_POINT_LAT, settingsAPI.getDouble(globalPreferences, START_POINT_LAT_BACKUP, 0))
+				.putDouble(START_POINT_LON, settingsAPI.getDouble(globalPreferences, START_POINT_LON_BACKUP, 0))
 				.putString(START_POINT_DESCRIPTION, settingsAPI.getString(globalPreferences, START_POINT_DESCRIPTION_BACKUP, ""))
-				.putFloat(POINT_NAVIGATE_LAT, settingsAPI.getFloat(globalPreferences, POINT_NAVIGATE_LAT_BACKUP, 0))
-				.putFloat(POINT_NAVIGATE_LON, settingsAPI.getFloat(globalPreferences, POINT_NAVIGATE_LON_BACKUP, 0))
+				.putDouble(POINT_NAVIGATE_LAT, settingsAPI.getDouble(globalPreferences, POINT_NAVIGATE_LAT_BACKUP, 0))
+				.putDouble(POINT_NAVIGATE_LON, settingsAPI.getDouble(globalPreferences, POINT_NAVIGATE_LON_BACKUP, 0))
 				.putString(POINT_NAVIGATE_DESCRIPTION, settingsAPI.getString(globalPreferences, POINT_NAVIGATE_DESCRIPTION_BACKUP, ""))
 				.putString(INTERMEDIATE_POINTS, settingsAPI.getString(globalPreferences, INTERMEDIATE_POINTS_BACKUP, ""))
 				.putString(INTERMEDIATE_POINTS_DESCRIPTION, settingsAPI.getString(globalPreferences, INTERMEDIATE_POINTS_DESCRIPTION_BACKUP, ""))
@@ -2753,10 +2909,10 @@ public class OsmandSettings {
 	}
 
 	public boolean restorePointToStart() {
-		if (settingsAPI.getFloat(globalPreferences, POINT_NAVIGATE_LAT_BACKUP, 0) == 0) {
+		if (settingsAPI.getDouble(globalPreferences, POINT_NAVIGATE_LAT_BACKUP, 0) == 0) {
 			settingsAPI.edit(globalPreferences)
-					.putFloat(START_POINT_LAT, settingsAPI.getFloat(globalPreferences, START_POINT_LAT_BACKUP, 0))
-					.putFloat(START_POINT_LON, settingsAPI.getFloat(globalPreferences, START_POINT_LON_BACKUP, 0))
+					.putDouble(START_POINT_LAT, settingsAPI.getDouble(globalPreferences, START_POINT_LAT_BACKUP, 0))
+					.putDouble(START_POINT_LON, settingsAPI.getDouble(globalPreferences, START_POINT_LON_BACKUP, 0))
 					.commit();
 			return true;
 		} else {
@@ -2765,8 +2921,8 @@ public class OsmandSettings {
 	}
 
 	public LatLon getPointToNavigate() {
-		float lat = settingsAPI.getFloat(globalPreferences, POINT_NAVIGATE_LAT, 0);
-		float lon = settingsAPI.getFloat(globalPreferences, POINT_NAVIGATE_LON, 0);
+		double lat = settingsAPI.getDouble(globalPreferences, POINT_NAVIGATE_LAT, 0);
+		double lon = settingsAPI.getDouble(globalPreferences, POINT_NAVIGATE_LON, 0);
 		if (lat == 0 && lon == 0) {
 			return null;
 		}
@@ -2774,8 +2930,8 @@ public class OsmandSettings {
 	}
 
 	public LatLon getPointToStart() {
-		float lat = settingsAPI.getFloat(globalPreferences, START_POINT_LAT, 0);
-		float lon = settingsAPI.getFloat(globalPreferences, START_POINT_LON, 0);
+		double lat = settingsAPI.getDouble(globalPreferences, START_POINT_LAT, 0);
+		double lon = settingsAPI.getDouble(globalPreferences, START_POINT_LON, 0);
 		if (lat == 0 && lon == 0) {
 			return null;
 		}
@@ -2793,8 +2949,8 @@ public class OsmandSettings {
 	}
 
 	public LatLon getPointToNavigateBackup() {
-		float lat = settingsAPI.getFloat(globalPreferences, POINT_NAVIGATE_LAT_BACKUP, 0);
-		float lon = settingsAPI.getFloat(globalPreferences, POINT_NAVIGATE_LON_BACKUP, 0);
+		double lat = settingsAPI.getDouble(globalPreferences, POINT_NAVIGATE_LAT_BACKUP, 0);
+		double lon = settingsAPI.getDouble(globalPreferences, POINT_NAVIGATE_LON_BACKUP, 0);
 		if (lat == 0 && lon == 0) {
 			return null;
 		}
@@ -2802,8 +2958,8 @@ public class OsmandSettings {
 	}
 
 	public LatLon getPointToStartBackup() {
-		float lat = settingsAPI.getFloat(globalPreferences, START_POINT_LAT_BACKUP, 0);
-		float lon = settingsAPI.getFloat(globalPreferences, START_POINT_LON_BACKUP, 0);
+		double lat = settingsAPI.getDouble(globalPreferences, START_POINT_LAT_BACKUP, 0);
+		double lon = settingsAPI.getDouble(globalPreferences, START_POINT_LON_BACKUP, 0);
 		if (lat == 0 && lon == 0) {
 			return null;
 		}
@@ -2821,8 +2977,8 @@ public class OsmandSettings {
 	}
 
 	public LatLon getMyLocationToStart() {
-		float lat = settingsAPI.getFloat(globalPreferences, MY_LOC_POINT_LAT, 0);
-		float lon = settingsAPI.getFloat(globalPreferences, MY_LOC_POINT_LON, 0);
+		double lat = settingsAPI.getDouble(globalPreferences, MY_LOC_POINT_LAT, 0);
+		double lon = settingsAPI.getDouble(globalPreferences, MY_LOC_POINT_LON, 0);
 		if (lat == 0 && lon == 0) {
 			return null;
 		}
@@ -2835,7 +2991,7 @@ public class OsmandSettings {
 	}
 
 	public void setMyLocationToStart(double latitude, double longitude, PointDescription p) {
-		settingsAPI.edit(globalPreferences).putFloat(MY_LOC_POINT_LAT, (float) latitude).putFloat(MY_LOC_POINT_LON, (float) longitude).commit();
+		settingsAPI.edit(globalPreferences).putDouble(MY_LOC_POINT_LAT, latitude).putDouble(MY_LOC_POINT_LON, longitude).commit();
 		settingsAPI.edit(globalPreferences).putString(MY_LOC_POINT_DESCRIPTION, PointDescription.serializeToString(p)).commit();
 	}
 
@@ -2909,7 +3065,7 @@ public class OsmandSettings {
 	}
 
 	public boolean setPointToNavigate(double latitude, double longitude, PointDescription p) {
-		boolean add = settingsAPI.edit(globalPreferences).putFloat(POINT_NAVIGATE_LAT, (float) latitude).putFloat(POINT_NAVIGATE_LON, (float) longitude).commit();
+		boolean add = settingsAPI.edit(globalPreferences).putDouble(POINT_NAVIGATE_LAT, latitude).putDouble(POINT_NAVIGATE_LON, longitude).commit();
 		settingsAPI.edit(globalPreferences).putString(POINT_NAVIGATE_DESCRIPTION, PointDescription.serializeToString(p)).commit();
 		if (add && NAVIGATION_HISTORY.get()) {
 			if (p != null && !p.isSearchingAddress(ctx)) {
@@ -2921,7 +3077,7 @@ public class OsmandSettings {
 	}
 
 	public boolean setPointToStart(double latitude, double longitude, PointDescription p) {
-		boolean add = settingsAPI.edit(globalPreferences).putFloat(START_POINT_LAT, (float) latitude).putFloat(START_POINT_LON, (float) longitude).commit();
+		boolean add = settingsAPI.edit(globalPreferences).putDouble(START_POINT_LAT, latitude).putDouble(START_POINT_LON, longitude).commit();
 		settingsAPI.edit(globalPreferences).putString(START_POINT_DESCRIPTION, PointDescription.serializeToString(p)).commit();
 		backupTargetPoints();
 		return add;
@@ -2987,8 +3143,8 @@ public class OsmandSettings {
 
 	public LatLon getLastSearchedPoint() {
 		if (settingsAPI.contains(globalPreferences, LAST_SEARCHED_LAT) && settingsAPI.contains(globalPreferences, LAST_SEARCHED_LON)) {
-			return new LatLon(settingsAPI.getFloat(globalPreferences, LAST_SEARCHED_LAT, 0),
-					settingsAPI.getFloat(globalPreferences, LAST_SEARCHED_LON, 0));
+			return new LatLon(settingsAPI.getDouble(globalPreferences, LAST_SEARCHED_LAT, 0),
+					settingsAPI.getDouble(globalPreferences, LAST_SEARCHED_LON, 0));
 		}
 		return null;
 	}
@@ -3002,8 +3158,8 @@ public class OsmandSettings {
 	}
 
 	public boolean setLastSearchedPoint(double lat, double lon) {
-		return settingsAPI.edit(globalPreferences).putFloat(LAST_SEARCHED_LAT, (float) lat).
-				putFloat(LAST_SEARCHED_LON, (float) lon).commit();
+		return settingsAPI.edit(globalPreferences).putDouble(LAST_SEARCHED_LAT, lat).
+				putDouble(LAST_SEARCHED_LON, lon).commit();
 	}
 
 	public String getLastSearchedRegion() {
@@ -3364,12 +3520,45 @@ public class OsmandSettings {
 
 	public final CommonPreference<Integer> LOCATION_INTERPOLATION_PERCENT = new IntPreference(this, "location_interpolation_percent", 0).makeProfile().makeShared();
 
-	public final CommonPreference<Boolean> USE_OPENGL_RENDER = new BooleanPreference(this, "use_opengl_render",
+	// Shared user choice. The current device can override it with a local fallback,
+	// so other classes go through the methods below.
+	private final CommonPreference<Boolean> USE_OPENGL_RENDER = new BooleanPreference(this, "use_opengl_render",
 			Build.VERSION.SDK_INT >= Build.VERSION_CODES.P).makeGlobal().makeShared().cache();
+
+	// Device-local fallback to V1 after V2 is unavailable or repeatedly fails to initialize.
+	public final OsmandPreference<Boolean> OPENGL_RENDER_AUTO_DISABLED = new BooleanPreference(this, "opengl_render_fallback_to_legacy", false).makeGlobal().cache();
 
 	public final OsmandPreference<Integer> OPENGL_RENDER_FAILED = new IntPreference(this, "opengl_render_failed_count", 0).makeGlobal().cache();
 
+	public boolean isOpenGlRendererEnabled() {
+		return USE_OPENGL_RENDER.get() && !OPENGL_RENDER_AUTO_DISABLED.get();
+	}
+
+	// An explicit user choice clears the local fallback before retrying V2;
+	// choosing V1 while V1 is in use writes nothing. V2 is always written: on 32-bit
+	// devices NativeCoreContext starts it only once the choice is stored.
+	public void setOpenGlRendererEnabled(boolean enabled) {
+		if ((enabled || isOpenGlRendererEnabled()) && USE_OPENGL_RENDER.set(enabled)) {
+			OPENGL_RENDER_AUTO_DISABLED.set(false);
+		}
+	}
+
+	// True once V1 or V2 was chosen and stored, not only the default.
+	public boolean hasOpenGlRendererChoice() {
+		return USE_OPENGL_RENDER.isSet();
+	}
+
+	public void setOpenGlRendererDefault(boolean enabled) {
+		USE_OPENGL_RENDER.setDefaultValue(enabled);
+	}
+
+	public boolean isOpenGlRendererPreference(@NonNull OsmandPreference<?> preference) {
+		return preference == USE_OPENGL_RENDER;
+	}
+
 	public final OsmandPreference<String> CONTRIBUTION_INSTALL_APP_DATE = new StringPreference(this, "CONTRIBUTION_INSTALL_APP_DATE", null).makeGlobal();
+
+	public final OsmandPreference<String> BUILD_DELTA_FAILED_FINGERPRINT = new StringPreference(this, "build_delta_failed_fingerprint", null).makeGlobal();
 
 	public final OsmandPreference<Boolean> FOLLOW_THE_ROUTE = new BooleanPreference(this, "follow_to_route", false).makeGlobal();
 	public final OsmandPreference<String> FOLLOW_THE_GPX_ROUTE = new StringPreference(this, "follow_gpx", null).makeGlobal();
@@ -3417,6 +3606,8 @@ public class OsmandSettings {
 
 	public final CommonPreference<Integer> FAVORITES_TAB =
 			new IntPreference(this, "FAVORITES_TAB", 0).makeGlobal().cache();
+	public final CommonPreference<String> FLYOVERS_SORT_MODE =
+			new StringPreference(this, "flyovers_sort_mode", "DATE_NEWEST").makeGlobal().cache();
 
 	public static final int OSMAND_DARK_THEME = 0;
 	public static final int OSMAND_LIGHT_THEME = 1;
@@ -3556,6 +3747,17 @@ public class OsmandSettings {
 
 	public final CommonPreference<Boolean> ENABLE_MSAA = new BooleanPreference(this, "enable_msaa", false).makeGlobal().makeShared().cache();
 	public final CommonPreference<Boolean> SPHERICAL_MAP = new BooleanPreference(this, "spherical_map", false).makeProfile().cache();
+	public final CommonPreference<Boolean> CAST_SHADOWS = new BooleanPreference(this, "cast_shadows", false).makeProfile().cache();
+
+	public static final float BUILDINGS_3D_ALPHA_DEF_VALUE = 0.5f;
+	public static final int BUILDINGS_3D_DEFAULT_COLOR = 0x666666;
+
+	public final CommonPreference<Boolean> ENABLE_3D_MAP_OBJECTS = new BooleanPreference(this, "enable_3d_map_objects", false).makeProfile().cache();
+	public final CommonPreference<Float> BUILDINGS_3D_ALPHA = new FloatPreference(this, "3d_buildings_alpha", BUILDINGS_3D_ALPHA_DEF_VALUE).makeProfile().cache();
+	public final CommonPreference<Integer> BUILDINGS_3D_VIEW_DISTANCE = new IntPreference(this, "3d_buildings_view_distance", 1).makeProfile().cache();
+	public final CommonPreference<Integer> BUILDINGS_3D_COLOR_STYLE = new IntPreference(this, "buildings_3d_color_style", 1).makeProfile().cache();
+	public final CommonPreference<Integer> BUILDINGS_3D_CUSTOM_NIGHT_COLOR = new IntPreference(this, "buildings_3d_custom_night_color", BUILDINGS_3D_DEFAULT_COLOR).makeProfile().cache();
+	public final CommonPreference<Integer> BUILDINGS_3D_CUSTOM_DAY_COLOR = new IntPreference(this, "buildings_3d_custom_day_color", BUILDINGS_3D_DEFAULT_COLOR).makeProfile().cache();
 
 	@NonNull
 	public OsmandPreference<Boolean> getAllowPrivatePreference(@NonNull ApplicationMode appMode) {

@@ -16,16 +16,16 @@ import net.osmand.osm.PoiCategory;
 import net.osmand.osm.PoiType;
 import net.osmand.plus.OsmandApplication;
 import net.osmand.plus.R;
-import net.osmand.plus.base.dialog.BaseDialogController;
-import net.osmand.plus.base.dialog.DialogManager;
 import net.osmand.plus.card.icon.CircleIconPaletteElements;
 import net.osmand.plus.card.icon.IconsPaletteElements;
 import net.osmand.plus.card.icon.OnIconsPaletteListener;
 import net.osmand.plus.mapcontextmenu.editors.icon.data.IconsCategory;
+import net.osmand.plus.render.RenderingIcons;
 import net.osmand.plus.utils.AndroidUtils;
 import net.osmand.shared.gpx.RouteActivityHelper;
 import net.osmand.shared.gpx.primitives.RouteActivity;
 import net.osmand.util.Algorithms;
+import net.osmand.util.CollectionUtils;
 
 import org.apache.commons.logging.Log;
 import org.json.JSONArray;
@@ -36,25 +36,34 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.*;
 
-public class EditorIconController extends BaseDialogController {
-
-	public static final String PROCESS_ID = "editor_process_select_icon";
+public class EditorIconController {
 
 	private static final Log LOG = PlatformUtil.getLog(EditorIconController.class);
 
 	private static final int LAST_USED_ICONS_LIMIT = 12;
 
 	private static final String POI_CATEGORIES_FILE = "poi_categories.json";
+	public static final String ORIGINAL_KEY = "original";
 	public static final String LAST_USED_KEY = "last_used_icons";
 	public static final String SPECIAL_KEY = "special";
 	public static final String SYMBOLS_KEY = "symbols";
 	public static final String ACTIVITIES_KEY = "activities";
 	public static final String TRAVEL_KEY = "travel";
 
+	// Asset groups merged into a POI category with a different key; other groups use their own key
+	private static final Map<String, String> GROUP_POI_CATEGORY_KEYS = Map.of(
+			"transport", "transportation",
+			"nautical", "seamark",
+			"industrial", "man_made"
+	);
+
+	protected final OsmandApplication app;
 	protected final List<IconsCategory> categories = new ArrayList<>();
+	private final Set<String> poiIconKeys = new HashSet<>();
 	protected IconsCategory selectedCategory;
 	protected List<String> lastUsedIcons;
 	private String selectedIconKey;
+	private String originalIconKey;
 
 	protected EditorIconCardController cardController;
 	private EditorIconScreenController screenController;
@@ -65,7 +74,7 @@ public class EditorIconController extends BaseDialogController {
 	private int controlsAccentColor;
 
 	public EditorIconController(@NonNull OsmandApplication app) {
-		super(app);
+		this.app = app;
 	}
 
 	public void init() {
@@ -76,11 +85,20 @@ public class EditorIconController extends BaseDialogController {
 	}
 
 	protected void initIconCategories() {
+		Map<String, List<String>> assetGroups = readAssetIconGroups();
+		Map<String, List<String>> standaloneAssetGroups = extractStandaloneGroups(assetGroups);
+		initOriginalCategory();
 		initLastUsedCategory();
-		initAssetsCategories();
+		initStandaloneAssetCategories(standaloneAssetGroups);
 		initActivitiesCategory();
-		initPoiCategories();
+		initPoiCategories(assetGroups);
 		sortCategories();
+	}
+
+	protected void initOriginalCategory() {
+		if (originalIconKey != null) {
+			categories.add(new IconsCategory(ORIGINAL_KEY, app.getString(R.string.shared_string_original), List.of(originalIconKey), true));
+		}
 	}
 
 	protected void initLastUsedCategory() {
@@ -90,11 +108,15 @@ public class EditorIconController extends BaseDialogController {
 		}
 	}
 
-	protected void initAssetsCategories() {
-		try {
-			categories.addAll(readCategoriesFromAssets(Arrays.asList(SPECIAL_KEY, SYMBOLS_KEY, TRAVEL_KEY)));
-		} catch (JSONException e) {
-			LOG.error(e.getMessage());
+	protected void initStandaloneAssetCategories(@NonNull Map<String, List<String>> standaloneAssetGroups) {
+		for (Map.Entry<String, List<String>> entry : standaloneAssetGroups.entrySet()) {
+			String categoryKey = entry.getKey();
+			List<String> iconKeys = entry.getValue();
+			if (!Algorithms.isEmpty(iconKeys)) {
+				String translatedName = AndroidUtils.getIconStringPropertyName(app, categoryKey);
+				boolean isTopCategory = categoryKey.equals(SPECIAL_KEY);
+				categories.add(new IconsCategory(categoryKey, translatedName, iconKeys, isTopCategory));
+			}
 		}
 	}
 
@@ -109,13 +131,24 @@ public class EditorIconController extends BaseDialogController {
 			});
 		}
 		if (!Algorithms.isEmpty(iconKeys)) {
-			String translatedName = getString(R.string.shared_string_activity);
+			String translatedName = app.getString(R.string.shared_string_activity);
 			categories.add(new IconsCategory(ACTIVITIES_KEY, translatedName, iconKeys));
 		}
 	}
 
-	protected void initPoiCategories() {
-		categories.addAll(readOriginalPoiCategories());
+	protected void initPoiCategories(@NonNull Map<String, List<String>> assetGroups) {
+		List<IconsCategory> poiCategories = readOriginalPoiCategories();
+		mergeMissingAssetIcons(poiCategories, assetGroups);
+		for (IconsCategory poiCategory : poiCategories) {
+			// categories are identified by key, so a POI category with a taken key (like "travel") joins that category
+			IconsCategory category = CollectionUtils.searchElementWithCondition(categories,
+					c -> c.getKey().equals(poiCategory.getKey()));
+			if (category != null) {
+				CollectionUtils.addAllIfNotContains(category.getIconKeys(), poiCategory.getIconKeys());
+			} else {
+				categories.add(poiCategory);
+			}
+		}
 	}
 
 	@NonNull
@@ -154,39 +187,31 @@ public class EditorIconController extends BaseDialogController {
 	}
 
 	@NonNull
-	private List<IconsCategory> readCategoriesFromAssets(@NonNull Collection<String> categoriesKeys) throws JSONException {
-		String categoriesJsonStr = null;
-		List<IconsCategory> categories = new ArrayList<>();
-		try {
-			InputStream is = app.getAssets().open(POI_CATEGORIES_FILE);
-			categoriesJsonStr = Algorithms.readFromInputStream(is).toString();
-		} catch (IOException e) {
-			LOG.error("Failed to parse JSON", e);
-		}
-		if (categoriesJsonStr != null) {
-			JSONObject obj = new JSONObject(categoriesJsonStr);
+	protected Map<String, List<String>> readAssetIconGroups() {
+		Map<String, List<String>> assetGroups = new LinkedHashMap<>();
+		try (InputStream is = app.getAssets().open(POI_CATEGORIES_FILE)) {
+			JSONObject obj = new JSONObject(Algorithms.readFromInputStream(is).toString());
 			JSONObject categoriesJson = obj.getJSONObject("categories");
-			for (int i = 0; i < categoriesJson.length(); i++) {
-				JSONArray names = categoriesJson.names();
-				if (names != null) {
-					String categoryKey = names.get(i).toString();
-					if (categoriesKeys.contains(categoryKey)) {
-						JSONObject categoryJson = categoriesJson.getJSONObject(categoryKey);
-						JSONArray iconJsonArray = categoryJson.getJSONArray("icons");
-
-						List<String> iconKeys = new ArrayList<>();
-						for (int j = 0; j < iconJsonArray.length(); j++) {
-							iconKeys.add(iconJsonArray.getString(j));
-						}
-						if (!Algorithms.isEmpty(iconKeys)) {
-							String translatedName = AndroidUtils.getIconStringPropertyName(app, categoryKey);
-							categories.add(new IconsCategory(categoryKey, translatedName, iconKeys, categoryKey.equals(SPECIAL_KEY)));
-						}
-					}
+			JSONArray names = categoriesJson.names();
+			for (int i = 0; names != null && i < names.length(); i++) {
+				String groupKey = names.getString(i);
+				JSONArray iconJsonArray = categoriesJson.getJSONObject(groupKey).getJSONArray("icons");
+				List<String> iconKeys = new ArrayList<>();
+				for (int j = 0; j < iconJsonArray.length(); j++) {
+					iconKeys.add(iconJsonArray.getString(j));
 				}
+				assetGroups.put(groupKey, iconKeys);
 			}
+		} catch (IOException | JSONException e) {
+			LOG.error("Failed to read " + POI_CATEGORIES_FILE, e);
+			assetGroups.clear();
 		}
-		return categories;
+		return assetGroups;
+	}
+
+	@NonNull
+	protected static Map<String, List<String>> extractStandaloneGroups(@NonNull Map<String, List<String>> assetGroups) {
+		return CollectionUtils.extractEntries(assetGroups, SPECIAL_KEY, SYMBOLS_KEY, TRAVEL_KEY);
 	}
 
 	@NonNull
@@ -208,6 +233,45 @@ public class EditorIconController extends BaseDialogController {
 		return categories;
 	}
 
+	private void mergeMissingAssetIcons(@NonNull List<IconsCategory> poiCategories,
+	                                    @NonNull Map<String, List<String>> assetGroups) {
+		poiIconKeys.clear();
+		Map<String, IconsCategory> poiCategoriesByKey = new HashMap<>();
+		for (IconsCategory category : poiCategories) {
+			poiIconKeys.addAll(category.getIconKeys());
+			poiCategoriesByKey.put(category.getKey(), category);
+		}
+		for (Map.Entry<String, List<String>> entry : assetGroups.entrySet()) {
+			String groupKey = entry.getKey();
+			Set<String> missingIconKeys = new LinkedHashSet<>();
+			for (String iconKey : entry.getValue()) {
+				if (!poiIconKeys.contains(iconKey) && RenderingIcons.containsBigIcon(iconKey)) {
+					missingIconKeys.add(iconKey);
+				}
+			}
+			if (missingIconKeys.isEmpty()) {
+				continue;
+			}
+			String categoryKey = GROUP_POI_CATEGORY_KEYS.getOrDefault(groupKey, groupKey);
+			if (!poiCategoriesByKey.containsKey(categoryKey)) {
+				categoryKey = groupKey;
+			}
+			IconsCategory category = poiCategoriesByKey.get(categoryKey);
+			if (category == null) {
+				String translatedName = AndroidUtils.getIconStringPropertyName(app, groupKey);
+				category = new IconsCategory(groupKey, translatedName, new ArrayList<>());
+				poiCategories.add(category);
+				poiCategoriesByKey.put(groupKey, category);
+			}
+			List<String> iconKeys = category.getIconKeys();
+			for (String iconKey : missingIconKeys) {
+				if (!iconKeys.contains(iconKey)) {
+					iconKeys.add(iconKey);
+				}
+			}
+		}
+	}
+
 	public void setSelectedCategory(@NonNull IconsCategory category) {
 		this.selectedCategory = category;
 		cardController.updateSelectedCardState();
@@ -221,6 +285,8 @@ public class EditorIconController extends BaseDialogController {
 
 	public void setTargetFragment(@NonNull Fragment targetFragment) {
 		this.targetFragment = targetFragment;
+		// the palette elements of the previous screen inflate with its activity
+		this.paletteElements = null;
 	}
 
 	public void setIconsPaletteListener(@Nullable OnIconsPaletteListener<String> iconsPaletteListener) {
@@ -251,6 +317,10 @@ public class EditorIconController extends BaseDialogController {
 		return categories;
 	}
 
+	public boolean isPoiIcon(@NonNull String iconKey) {
+		return poiIconKeys.contains(iconKey);
+	}
+
 	@Nullable
 	public String getSelectedIconKey() {
 		return selectedIconKey;
@@ -258,6 +328,15 @@ public class EditorIconController extends BaseDialogController {
 
 	public void setSelectedIconKey(@Nullable String selectedIconKey) {
 		this.selectedIconKey = selectedIconKey;
+	}
+
+	@Nullable
+	public String getOriginalIconKey() {
+		return originalIconKey;
+	}
+
+	public void setOriginalIconKey(@Nullable String originalIconKey) {
+		this.originalIconKey = originalIconKey;
 	}
 
 	@ColorInt
@@ -309,13 +388,27 @@ public class EditorIconController extends BaseDialogController {
 
 	@NonNull
 	protected IconsCategory findInitialIconCategory() {
-		return findIconCategory(getSelectedIconKey());
+		String iconKey = getSelectedIconKey();
+		IconsCategory category = findIconCategory(iconKey, Set.of(ORIGINAL_KEY));
+		if (iconKey != null && !category.containsIcon(iconKey)) {
+			// the icon is in no other category, e.g. the original icon of a POI
+			return findIconCategory(iconKey);
+		}
+		return category;
 	}
 
 	@NonNull
 	protected IconsCategory findIconCategory(@Nullable String iconKey) {
+		return findIconCategory(iconKey, null);
+	}
+
+	@NonNull
+	protected IconsCategory findIconCategory(@Nullable String iconKey, @Nullable Collection<String> categoriesToSkip) {
 		if (iconKey != null) {
 			for (IconsCategory category : categories) {
+				if (categoriesToSkip != null && categoriesToSkip.contains(category.getKey())) {
+					continue;
+				}
 				if (category.containsIcon(iconKey)) {
 					return category;
 				}
@@ -338,31 +431,11 @@ public class EditorIconController extends BaseDialogController {
 
 	@NonNull
 	protected IconsCategory getDefaultCategory() {
-		return categories.get(0);
-	}
-
-	@NonNull
-	@Override
-	public String getProcessId() {
-		return PROCESS_ID;
-	}
-
-	public static void onDestroy(@NonNull OsmandApplication app) {
-		DialogManager manager = app.getDialogManager();
-		manager.unregister(PROCESS_ID);
-	}
-
-	@NonNull
-	public static EditorIconController getInstance(@NonNull OsmandApplication app, @NonNull Fragment targetFragment, @Nullable String preselectedIconKey) {
-		DialogManager dialogManager = app.getDialogManager();
-		EditorIconController controller = (EditorIconController) dialogManager.findController(PROCESS_ID);
-		if (controller == null) {
-			controller = new EditorIconController(app);
-			controller.setSelectedIconKey(preselectedIconKey);
-			controller.init();
-			dialogManager.register(PROCESS_ID, controller);
+		IconsCategory category = categories.get(0);
+		// "original" of the point editor holds a single icon, it is not a default category
+		if (originalIconKey != null && category.getKey().equals(ORIGINAL_KEY) && categories.size() > 1) {
+			category = categories.get(1);
 		}
-		controller.setTargetFragment(targetFragment);
-		return controller;
+		return category;
 	}
 }

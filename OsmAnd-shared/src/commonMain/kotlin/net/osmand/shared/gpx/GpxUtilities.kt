@@ -43,6 +43,7 @@ import okio.IOException
 import okio.Sink
 import okio.Source
 import okio.buffer
+import kotlin.jvm.JvmField
 import kotlin.jvm.JvmOverloads
 import kotlin.math.round
 
@@ -61,8 +62,60 @@ object GpxUtilities {
 	const val PINNED_EXTENSION = "pinned"
 	const val POINT_TYPE_EXTENSION = "point_type"
 
-	const val GPXTPX_PREFIX = "gpxtpx:"
-	const val OSMAND_EXTENSIONS_PREFIX = "osmand:"
+	const val SHOW_ARROWS_EXTENSION = "show_arrows"
+	const val LINE_STYLE_EXTENSION = "line_style"
+	const val SHOW_START_FINISH_EXTENSION = "show_start_finish"
+	const val SPLIT_TYPE_EXTENSION = "split_type"
+	const val SPLIT_INTERVAL_EXTENSION = "split_interval"
+	const val COLORING_TYPE_EXTENSION = "coloring_type"
+	const val COLOR_PALETTE_EXTENSION = "color_palette"
+	const val LINE_3D_VISUALIZATION_BY_TYPE_EXTENSION = "line_3d_visualization_by_type"
+	const val LINE_3D_VISUALIZATION_WALL_COLOR_TYPE_EXTENSION = "line_3d_visualization_wall_color_type"
+	const val LINE_3D_VISUALIZATION_POSITION_TYPE_EXTENSION = "line_3d_visualization_position_type"
+	const val VERTICAL_EXAGGERATION_SCALE_EXTENSION = "vertical_exaggeration_scale"
+	const val ELEVATION_METERS_EXTENSION = "elevation_meters"
+	const val TIME_SPAN_EXTENSION = "time_span"
+	const val WPT_POINTS_EXTENSION = "wpt_points"
+	const val TOTAL_DISTANCE_EXTENSION = "total_distance"
+	const val GRADIENT_SCALE_TYPE_EXTENSION = "gradient_scale_type"
+	const val SMOOTHING_THRESHOLD_EXTENSION = "smoothing_threshold"
+	const val MIN_FILTER_SPEED_EXTENSION = "min_filter_speed"
+	const val MAX_FILTER_SPEED_EXTENSION = "max_filter_speed"
+	const val MIN_FILTER_ALTITUDE_EXTENSION = "min_filter_altitude"
+	const val MAX_FILTER_ALTITUDE_EXTENSION = "max_filter_altitude"
+	const val MAX_FILTER_HDOP_EXTENSION = "max_filter_hdop"
+	const val IS_JOIN_SEGMENTS_EXTENSION = "is_join_segments"
+
+	@JvmField
+	val GPX_APPEARANCE_EXTENSIONS: List<String> = listOf(
+		COLOR_NAME_EXTENSION,
+		LINE_WIDTH_EXTENSION,
+		SHOW_ARROWS_EXTENSION,
+		LINE_STYLE_EXTENSION,
+		SHOW_START_FINISH_EXTENSION,
+		SPLIT_TYPE_EXTENSION,
+		SPLIT_INTERVAL_EXTENSION,
+		COLORING_TYPE_EXTENSION,
+		COLOR_PALETTE_EXTENSION,
+		LINE_3D_VISUALIZATION_BY_TYPE_EXTENSION,
+		LINE_3D_VISUALIZATION_WALL_COLOR_TYPE_EXTENSION,
+		LINE_3D_VISUALIZATION_POSITION_TYPE_EXTENSION,
+		VERTICAL_EXAGGERATION_SCALE_EXTENSION,
+		ELEVATION_METERS_EXTENSION
+	)
+
+	private const val GPXTPX_XML_PREFIX = "gpxtpx"
+	private const val OSMAND_XML_PREFIX = "osmand"
+	private const val GPXX_XML_PREFIX = "gpxx"
+	const val GPXTPX_PREFIX = "$GPXTPX_XML_PREFIX:"
+	private const val GPXTPX_TRACK_POINT_EXTENSION = "${GPXTPX_XML_PREFIX}:TrackPointExtension"
+	private const val EXTENSIONS_WRITER_KEY = "extensions"
+	const val OSMAND_EXTENSIONS_PREFIX = "$OSMAND_XML_PREFIX:"
+	const val GPXX_STREET_ADDRESS = "$GPXX_XML_PREFIX:street_address"
+	const val GPXX_CITY = "$GPXX_XML_PREFIX:city"
+	const val GPXX_STATE = "$GPXX_XML_PREFIX:state"
+	const val GPXX_POSTAL_CODE = "$GPXX_XML_PREFIX:postal_code"
+	const val GPXX_COUNTRY = "$GPXX_XML_PREFIX:country"
 	const val OSM_PREFIX = "osm_tag_"
 	const val AMENITY_PREFIX = "amenity_"
 	const val ORIGIN_EXTENSION = "origin"
@@ -72,11 +125,13 @@ object GpxUtilities {
 
 	const val GAP_PROFILE_TYPE = "gap"
 	const val TRKPT_INDEX_EXTENSION = "trkpt_idx"
+	const val OFFSET_EXTENSION = "offset"
 	const val DEFAULT_ICON_NAME = "special_star"
 
 	const val POINT_ELEVATION = "ele"
 	const val POINT_SPEED = "speed"
 	const val POINT_BEARING = "bearing"
+	const val POINT_HEADING = "heading"
 
 	const val MIN_ELEVATION = "min_ele"
 	const val MAX_ELEVATION = "max_ele"
@@ -118,6 +173,13 @@ object GpxUtilities {
 		}
 	}
 
+	// Extensions from these namespaces keep their local tag names, so that a file binding the
+	// same namespace to another prefix (e.g. "ns3:hr" for TrackPointExtension) stays recognized.
+	private val KNOWN_EXTENSION_HOSTS = setOf("osmand.net", "garmin.com")
+
+	private val KNOWN_EXTENSION_PREFIXES =
+		setOf(OSMAND_XML_PREFIX, GPXTPX_XML_PREFIX, GPXX_XML_PREFIX)
+
 	private val SUPPORTED_EXTENSION_TAGS = mapOf(
 		"heartrate" to PointAttributes.SENSOR_TAG_HEART_RATE,
 		"osmand:hr" to PointAttributes.SENSOR_TAG_HEART_RATE,
@@ -129,7 +191,14 @@ object GpxUtilities {
 		"temp" to PointAttributes.SENSOR_TAG_TEMPERATURE_W,
 		"wtemp" to PointAttributes.SENSOR_TAG_TEMPERATURE_W,
 		"atemp" to PointAttributes.SENSOR_TAG_TEMPERATURE_A,
-		"activity" to ACTIVITY_TYPE
+		"activity" to ACTIVITY_TYPE,
+		// Garmin address, matched by the bare name: an unprefixed or osmand: city/state/country maps here too
+		"streetaddress" to GPXX_STREET_ADDRESS,
+		"city" to GPXX_CITY,
+		"state" to GPXX_STATE,
+		"country" to GPXX_COUNTRY,
+		"postalcode" to GPXX_POSTAL_CODE,
+		"phonenumber" to "phone"
 	)
 
 	const val RADIUS_DIVIDER = 5000
@@ -785,13 +854,17 @@ object GpxUtilities {
 		if (!p.hdop.isNaN()) {
 			writeNotNullText(serializer, "hdop", formatDecimal(p.hdop.toDouble()))
 		}
+		// speed and heading live in the fields; they are serialized from there instead of being
+		// pushed into the point's own extensions map, which cost a LinkedHashMap per point per save.
+		// The fields still win over a string that stayed in the map, as they did when pushed in
+		val extensions = LinkedHashMap<String, String>()
+		extensions.putAll(p.getExtensionsToRead())
 		if (p.speed > 0) {
-			p.getExtensionsToWrite()[POINT_SPEED] = formatDecimal(p.speed.toDouble())
+			extensions[POINT_SPEED] = formatDecimal(p.speed.toDouble())
 		}
 		if (!p.heading.isNaN()) {
-			p.getExtensionsToWrite()["heading"] = round(p.heading).toString()
+			extensions[POINT_HEADING] = round(p.heading).toString()
 		}
-		val extensions = p.getExtensionsToRead().toMutableMap()
 		if (serializer.getName() != "rtept") {
 			extensions.remove(PROFILE_TYPE_EXTENSION)
 			extensions.remove(TRKPT_INDEX_EXTENSION)
@@ -813,12 +886,28 @@ object GpxUtilities {
 				extensions.remove(BACKGROUND_TYPE_EXTENSION)
 			}
 		}
-		assignExtensionWriter(p, extensions, "extensions")
+		// a writer that was already there belongs to the point (a recording plugin puts the
+		// sensor values in one); the ones created here exist only for this serialization
+		val keepTrackPointExtension = p.getExtensionsWriter(GPXTPX_TRACK_POINT_EXTENSION) != null
+		assignExtensionWriter(p, extensions, EXTENSIONS_WRITER_KEY, false)
 		writeExtensions(serializer, null, p, null)
+		p.removeExtensionsWriter(EXTENSIONS_WRITER_KEY)
+		if (!keepTrackPointExtension) {
+			p.removeExtensionsWriter(GPXTPX_TRACK_POINT_EXTENSION)
+		}
+		if (p.extensionsWriters?.isEmpty() == true) {
+			p.extensionsWriters = null
+		}
 		progress?.progress(1)
 	}
 
-	fun assignExtensionWriter(wptPt: WptPt, extensions: Map<String, String>, regularExtensionsKey: String) {
+	@JvmOverloads
+	fun assignExtensionWriter(
+		wptPt: WptPt,
+		extensions: Map<String, String>,
+		regularExtensionsKey: String,
+		keepDeferred: Boolean = true
+	) {
 		val regularExtensions = HashMap<String, String>()
 		val gpxtpxExtensions = HashMap<String, String>()
 		for ((key, value) in extensions) {
@@ -827,13 +916,17 @@ object GpxUtilities {
 			} else {
 				regularExtensions[key] = value
 			}
-			wptPt.getDeferredExtensionsToWrite()[key] = value
+			// values that reach a point only through a writer (recording plugins) have to stay
+			// readable for the track analysers; on save they are already in the point itself
+			if (keepDeferred) {
+				wptPt.getDeferredExtensionsToWrite()[key] = value
+			}
 		}
 		if (regularExtensions.isNotEmpty()) {
 			wptPt.setExtensionsWriter(regularExtensionsKey, createExtensionsWriter(regularExtensions, true))
 		}
 		if (gpxtpxExtensions.isNotEmpty()) {
-			wptPt.setExtensionsWriter("gpxtpx:TrackPointExtension", createGpxTpxExtensionsWriter(gpxtpxExtensions, false))
+			wptPt.setExtensionsWriter(GPXTPX_TRACK_POINT_EXTENSION, createGpxTpxExtensionsWriter(gpxtpxExtensions, false))
 		}
 	}
 
@@ -978,14 +1071,8 @@ object GpxUtilities {
 	}
 
 	private fun normalizeIso8601Input(input: String): String {
-		var start = 0
-		var end = input.length
-		while (start < end && input[start].isXmlWhitespace()) {
-			start++
-		}
-		while (end > start && input[end - 1].isXmlWhitespace()) {
-			end--
-		}
+		val start = input.indexAfterLeadingXmlWhitespace()
+		val end = input.indexBeforeTrailingXmlWhitespace(start)
 		val needsTrim = start != 0 || end != input.length
 		val delimiterIndex = start + 10
 		val needsSpaceReplacement = end - start > 10 &&
@@ -1190,6 +1277,22 @@ object GpxUtilities {
 		return this == ' ' || this == '\t' || this == '\r' || this == '\n'
 	}
 
+	private fun String.indexAfterLeadingXmlWhitespace(): Int {
+		var start = 0
+		while (start < length && this[start].isXmlWhitespace()) {
+			start++
+		}
+		return start
+	}
+
+	private fun String.indexBeforeTrailingXmlWhitespace(start: Int): Int {
+		var end = length
+		while (end > start && this[end - 1].isXmlWhitespace()) {
+			end--
+		}
+		return end
+	}
+
 	fun getCreationTime(gpxFile: GpxFile?): Long {
 		var time: Long = 0
 		if (gpxFile != null) {
@@ -1253,6 +1356,9 @@ object GpxUtilities {
 		addGeneralTrack: Boolean
 	): GpxFile {
 		val insideTagDepth = mutableMapOf("trk" to 0)
+		// extension values of a track repeat themselves point after point ("gps", "1.4", "171.6"),
+		// so one instance per distinct value is kept for the whole file instead of one per point
+		val valuePool = HashMap<String, String>()
 		oneOffLogParseTimeErrors = true
 		val gpxFile = GpxFile(null)
 		gpxFile.metadata.time = 0
@@ -1313,7 +1419,7 @@ object GpxUtilities {
 							tagName == "routepointextension" -> {
 								routePointExtension = true
 								if (parse is WptPt) {
-									parse.getExtensionsToWrite()["offset"] =
+									parse.getExtensionsToWrite()[OFFSET_EXTENSION] =
 										routeTrackSegment.points.size.toString()
 								}
 							}
@@ -1328,7 +1434,7 @@ object GpxUtilities {
 										parser
 									)
 								) {
-									readExtensionsText(parser, tag, parse)
+									readExtensionsText(parser, tag, parse, valuePool)
 								}
 							}
 						}
@@ -1518,7 +1624,9 @@ object GpxUtilities {
 											val value = readText(parser, POINT_SPEED)
 											if (!value.isNullOrEmpty()) {
 												parse.speed = toDouble(value).toFloat()
-												parse.getExtensionsToWrite()[POINT_SPEED] = value
+												if (parse.speed <= 0) {
+													parse.getExtensionsToWrite()[POINT_SPEED] = value
+												}
 											}
 										} catch (_: NumberFormatException) {
 										}
@@ -1690,8 +1798,26 @@ object GpxUtilities {
 		return supportedTag ?: tag.replace(XML_COLON, ":")
 	}
 
+	private fun getQualifiedExtensionTagName(parser: XmlPullParser): String? {
+		val name = parser.getName() ?: return null
+		val prefix = parser.getPrefix()
+		if (prefix.isNullOrEmpty()) {
+			return name
+		}
+		val host = parser.getNamespace()?.lowercase()
+			?.substringAfter("://")?.substringBefore('/') ?: ""
+		val known = KNOWN_EXTENSION_HOSTS.any { host == it || host.endsWith(".$it") }
+				|| KNOWN_EXTENSION_PREFIXES.contains(prefix)
+		return if (known) name else "$prefix:$name"
+	}
+
 	@Throws(XmlParserException::class, IOException::class)
-	private fun readExtensionsText(parser: XmlPullParser, key: String, target: GpxExtensions) {
+	private fun readExtensionsText(
+		parser: XmlPullParser,
+		key: String,
+		target: GpxExtensions,
+		valuePool: MutableMap<String, String>
+	) {
 		var tok: Int
 		var text: StringBuilder? = null
 		while (parser.next().also { tok = it } != XmlPullParser.END_DOCUMENT) {
@@ -1700,7 +1826,9 @@ object GpxUtilities {
 				if (tag != null && text != null) {
 					val value = text.toString()
 					if (!value.isBlank()) {
-						applyExtensionValue(target, tag, value)
+						applyExtensionValue(
+							target, getQualifiedExtensionTagName(parser) ?: tag,
+							valuePool.getOrPut(value) { value })
 					}
 				}
 				if (tag == key) {
@@ -1720,12 +1848,16 @@ object GpxUtilities {
 
 	private fun applyExtensionValue(target: GpxExtensions, tag: String, value: String) {
 		val normalizedTag = tag.lowercase()
-		target.getExtensionsToWrite()[getExtensionsSupportedTag(normalizedTag)] = value
 		if (target is WptPt) {
 			when (normalizedTag) {
 				POINT_SPEED -> {
 					try {
 						target.speed = toDouble(value).toFloat()
+						// writeWpt() regenerates <speed> from the field, so a second copy in the
+						// extensions map only costs a LinkedHashMap per point of every recording
+						if (target.speed > 0) {
+							return
+						}
 					} catch (_: NumberFormatException) {
 					}
 				}
@@ -1738,6 +1870,7 @@ object GpxUtilities {
 				}
 			}
 		}
+		target.getExtensionsToWrite()[getExtensionsSupportedTag(normalizedTag)] = value
 	}
 
 	private fun parseRouteKeyAttributes(parser: XmlPullParser): Map<String, String> {
@@ -1809,8 +1942,10 @@ object GpxUtilities {
 	fun toDouble(value: String?): Double {
 		if (value.isNullOrEmpty()) return Double.NaN
 
-		var i = 0
-		val len = value.length
+		val start = value.indexAfterLeadingXmlWhitespace()
+		val len = value.indexBeforeTrailingXmlWhitespace(start)
+		if (start == len) return Double.NaN
+		var i = start
 		var negative = false
 
 		if (value[i] == '-' || value[i] == '+') {
@@ -1849,7 +1984,7 @@ object GpxUtilities {
 				}
 				c == 'e' || c == 'E' -> {
 					// fallback for scientific notation
-					return value.toDouble()
+					return value.substring(start, len).toDouble()
 				}
 				else -> return Double.NaN
 			}

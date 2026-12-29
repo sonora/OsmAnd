@@ -26,6 +26,7 @@ import android.view.*;
 import android.view.View.OnAttachStateChangeListener;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.*;
@@ -166,6 +167,17 @@ public class AndroidUiHelper {
 		}
 	}
 
+	@NonNull
+	public static View wrapWithLinearLayout(@NonNull Context context, int orientation, @NonNull View... views) {
+		LinearLayout wrapper = new LinearLayout(context);
+		wrapper.setOrientation(orientation);
+		wrapper.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+		for (View view : views) {
+			wrapper.addView(view);
+		}
+		return wrapper;
+	}
+
 	public static boolean isTablet(@NonNull Context context) {
 		Configuration config = context.getResources().getConfiguration();
 		return config.smallestScreenWidthDp >= 600;
@@ -261,9 +273,10 @@ public class AndroidUiHelper {
 	public static void processSystemBarScrims(@NonNull WindowInsetsCompat insets, @NonNull View view) {
 		View statusBarScrim = view.findViewById(R.id.status_bar_scrim);
 		if (statusBarScrim != null) {
-			Insets statusBarInsets = insets.getInsets(WindowInsetsCompat.Type.statusBars()
-					| WindowInsetsCompat.Type.displayCutout()
-			);
+			// a hidden status bar (fullscreen mode) leaves the cutout inset: the map has to show there, not the scrim
+			Insets statusBarInsets = insets.isVisible(WindowInsetsCompat.Type.statusBars())
+					? insets.getInsets(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.displayCutout())
+					: Insets.NONE;
 			ViewGroup.LayoutParams params = statusBarScrim.getLayoutParams();
 			if (params.height != statusBarInsets.top) {
 				params.height = statusBarInsets.top;

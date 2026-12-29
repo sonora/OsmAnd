@@ -12,6 +12,7 @@ import static net.osmand.IndexConstants.HIDDEN_BACKUP_DIR;
 import static net.osmand.IndexConstants.HIDDEN_DIR;
 import static net.osmand.IndexConstants.MAPS_PATH;
 import static net.osmand.IndexConstants.NAUTICAL_INDEX_DIR;
+import static net.osmand.IndexConstants.OBF_RASTER_CACHE_FILE;
 import static net.osmand.IndexConstants.ROADS_INDEX_DIR;
 import static net.osmand.IndexConstants.SQLITE_EXT;
 import static net.osmand.IndexConstants.SRTM_INDEX_DIR;
@@ -21,6 +22,7 @@ import static net.osmand.IndexConstants.TILES_INDEX_DIR;
 import static net.osmand.IndexConstants.VOICE_INDEX_DIR;
 import static net.osmand.IndexConstants.WIKIVOYAGE_INDEX_DIR;
 import static net.osmand.IndexConstants.WIKI_INDEX_DIR;
+import static net.osmand.plus.download.local.LocalItemType.CACHE;
 import static net.osmand.plus.download.local.LocalItemType.COLOR_DATA;
 import static net.osmand.plus.download.local.LocalItemType.DEPTH_DATA;
 import static net.osmand.plus.download.local.LocalItemType.FONT_DATA;
@@ -37,6 +39,7 @@ import static net.osmand.plus.download.local.OperationType.DELETE_OPERATION;
 import static net.osmand.plus.download.local.OperationType.RESTORE_OPERATION;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import net.osmand.core.android.MapRendererContext;
 import net.osmand.map.ITileSource;
@@ -51,6 +54,8 @@ import net.osmand.plus.views.corenative.NativeCoreContext;
 import net.osmand.util.Algorithms;
 
 import java.io.File;
+import java.util.Arrays;
+import java.util.List;
 
 public class LocalOperationHelper {
 
@@ -74,7 +79,23 @@ public class LocalOperationHelper {
 	}
 
 	private boolean deleteItem(@NonNull LocalItem item) {
+		if (item instanceof ClearableItem clearable) {
+			return clearable.clear(app);
+		}
 		File file = item.getFile();
+		if (OBF_RASTER_CACHE_FILE.equals(file.getName())) {
+			// The renderer keeps this database open: empty it in place instead of unlinking it.
+			MapRendererContext mapRendererContext = NativeCoreContext.getMapRendererContext();
+			if (mapRendererContext != null && mapRendererContext.clearObfRasterCache()) {
+				return true;
+			}
+		} else if (item.getType() == CACHE) {
+			// So does the terrain collection with its caches.
+			MapRendererContext mapRendererContext = NativeCoreContext.getMapRendererContext();
+			if (mapRendererContext != null && mapRendererContext.clearTerrainCache(file)) {
+				return true;
+			}
+		}
 		boolean success = Algorithms.removeAllFiles(file);
 
 		if (InAppPurchaseUtils.isLiveUpdatesAvailable(app)) {
@@ -93,7 +114,7 @@ public class LocalOperationHelper {
 				Algorithms.removeAllFiles(tWal);
 			}
 			if (item.getType() == TILES_DATA) {
-				clearMapillaryTiles(item);
+				clearStreetLevelImageryTiles(item);
 			}
 			if (item.getType() == TERRAIN_DATA) {
 				clearHeightmapTiles(item);
@@ -119,7 +140,7 @@ public class LocalOperationHelper {
 		ITileSource source = (ITileSource) item.getAttachedObject();
 		if (source != null) {
 			source.deleteTiles(item.getFile().getAbsolutePath());
-			clearMapillaryTiles(item);
+			clearStreetLevelImageryTiles(item);
 		}
 		return source != null;
 	}
@@ -183,12 +204,12 @@ public class LocalOperationHelper {
 		return file;
 	}
 
-	// Clear tiles for both Mapillary sources together
-	private void clearMapillaryTiles(@NonNull LocalItem item) {
+	// The raster tiles of a street-level imagery provider are rendered from its vector tiles,
+	// so the two caches of the same provider are cleared together.
+	private void clearStreetLevelImageryTiles(@NonNull LocalItem item) {
 		ITileSource src = (ITileSource) item.getAttachedObject();
-		ITileSource mapilaryCache = TileSourceManager.getMapillaryCacheSource();
-		ITileSource mapilaryVector = TileSourceManager.getMapillaryVectorSource();
-		if (src != null && (mapilaryVector.getName().equals(src.getName()) || mapilaryCache.getName().equals(src.getName()))) {
+		List<ITileSource> siblings = src != null ? getStreetLevelImagerySources(src.getName()) : null;
+		if (siblings != null) {
 			File current = item.getFile();
 			File parent = current.getParentFile();
 			if (parent == null) {
@@ -202,10 +223,11 @@ public class LocalOperationHelper {
 				String withoutExt = Algorithms.getFileNameWithoutExtension(f);
 				String sqliteExt = SQLITE_EXT.replace(".", "");
 				ITileSource cache = null;
-				if (withoutExt.equals(mapilaryCache.getName())) {
-					cache = mapilaryCache;
-				} else if (withoutExt.equals(mapilaryVector.getName())) {
-					cache = mapilaryVector;
+				for (ITileSource sibling : siblings) {
+					if (withoutExt.equals(sibling.getName())) {
+						cache = sibling;
+						break;
+					}
 				}
 				if (cache != null) {
 					if (f.isDirectory()) {
@@ -217,6 +239,22 @@ public class LocalOperationHelper {
 				}
 			}
 		}
+	}
+
+	@Nullable
+	private static List<ITileSource> getStreetLevelImagerySources(@NonNull String sourceName) {
+		List<ITileSource> mapillary = Arrays.asList(TileSourceManager.getMapillaryVectorSource(),
+				TileSourceManager.getMapillaryCacheSource());
+		List<ITileSource> panoramax = Arrays.asList(TileSourceManager.getPanoramaxVectorSource(),
+				TileSourceManager.getPanoramaxCacheSource());
+		for (List<ITileSource> sources : Arrays.asList(mapillary, panoramax)) {
+			for (ITileSource source : sources) {
+				if (source.getName().equals(sourceName)) {
+					return sources;
+				}
+			}
+		}
+		return null;
 	}
 
 	private void clearHeightmapTiles(@NonNull LocalItem item) {

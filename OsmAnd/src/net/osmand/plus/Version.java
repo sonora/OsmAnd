@@ -11,7 +11,6 @@ import androidx.annotation.NonNull;
 
 import net.osmand.PlatformUtil;
 import net.osmand.core.android.NativeCore;
-import net.osmand.plus.inapp.InAppPurchaseUtils;
 import net.osmand.util.Algorithms;
 import net.osmand.util.CollectionUtils;
 
@@ -52,6 +51,17 @@ public class Version {
 
 	private static String getBuildFlavor() {
 		return net.osmand.plus.BuildConfig.FLAVOR;
+	}
+
+	/**
+	 * Gradle build variant, e.g. nightlyFreeLegacyFatRelease. R8 writes a mapping.txt per variant,
+	 * so a crash report needs it to pick the mapping that retraces its stack.
+	 */
+	@NonNull
+	public static String getBuildVariant() {
+		String buildType = net.osmand.plus.BuildConfig.BUILD_TYPE;
+		String flavor = getBuildFlavor();
+		return Algorithms.isEmpty(flavor) ? buildType : flavor + Algorithms.capitalizeFirstLetter(buildType);
 	}
 
 	public static boolean isGooglePlayEnabled() {
@@ -156,15 +166,6 @@ public class Version {
 
 	public static boolean isFullVersion(@NonNull OsmandApplication app) {
 		return app.getPackageName().equals(FULL_VERSION_NAME);
-	}
-
-	public static boolean isPaidVersion(@NonNull OsmandApplication app) {
-		return !isFreeVersion(app)
-				|| InAppPurchaseUtils.isFullVersionAvailable(app)
-				|| InAppPurchaseUtils.isLiveUpdatesAvailable(app)
-				|| InAppPurchaseUtils.isMapsPlusAvailable(app)
-				|| InAppPurchaseUtils.isOsmAndProAvailable(app)
-				|| InAppPurchaseUtils.isBrandPromoAvailable(app);
 	}
 
 	public static boolean isDeveloperVersion(@NonNull OsmandApplication app) {

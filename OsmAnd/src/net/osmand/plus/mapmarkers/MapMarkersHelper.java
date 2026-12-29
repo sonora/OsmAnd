@@ -66,9 +66,14 @@ public class MapMarkersHelper {
 
 	private long favoriteMarkersModifiedTime;
 	private long trackMarkersModifiedTime;
+	private volatile int markersVersion;
 
 	public List<MapMarker> getMapMarkers() {
 		return mapMarkers;
+	}
+
+	public int getMarkersVersion() {
+		return markersVersion;
 	}
 
 	public List<MapMarker> getMapMarkersHistory() {
@@ -184,6 +189,7 @@ public class MapMarkersHelper {
 			}
 		}
 		dataHelper.saveGroups(markersGroups, mapMarkers);
+		markersVersion++;
 		if (notify) {
 			notifyMarkersChanged();
 		}
@@ -470,7 +476,7 @@ public class MapMarkersHelper {
 		String path = gpx.getAbsolutePath();
 		String gpxDir = ctx.getAppPath(IndexConstants.GPX_INDEX_DIR).getAbsolutePath();
 		int index = path.indexOf(gpxDir);
-		if (index != -1) {
+		if (index != -1 && path.length() > gpxDir.length()) {
 			path = path.substring(gpxDir.length() + 1);
 		}
 		return path;
@@ -523,6 +529,17 @@ public class MapMarkersHelper {
 			}
 		}
 		return null;
+	}
+
+	@NonNull
+	public Map<WptPt, MapMarker> getWptPtMarkers() {
+		Map<WptPt, MapMarker> markers = new IdentityHashMap<>();
+		for (MapMarker marker : getAllMarkers()) {
+			if (marker.wptPt != null) {
+				markers.putIfAbsent(marker.wptPt, marker);
+			}
+		}
+		return markers;
 	}
 
 	@Nullable

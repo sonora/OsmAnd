@@ -4,6 +4,7 @@ import static net.osmand.shared.gpx.ColoringPurpose.TRACK;
 import static net.osmand.shared.gpx.GpxParameter.COLOR_PALETTE;
 import static net.osmand.shared.gpx.GpxParameter.COLOR;
 import static net.osmand.shared.gpx.GpxParameter.COLORING_TYPE;
+import static net.osmand.shared.gpx.GpxParameter.LINE_STYLE;
 import static net.osmand.shared.gpx.GpxParameter.SHOW_ARROWS;
 import static net.osmand.shared.gpx.GpxParameter.SHOW_START_FINISH;
 import static net.osmand.shared.gpx.GpxParameter.TRACK_VISUALIZATION_TYPE;
@@ -28,6 +29,7 @@ import net.osmand.plus.track.helpers.SelectedGpxFile;
 import net.osmand.shared.gpx.GpxDataItem;
 import net.osmand.shared.gpx.GpxFile;
 import net.osmand.shared.gpx.GpxParameter;
+import net.osmand.shared.gpx.enums.GpxLineStyleType;
 
 import org.apache.commons.logging.Log;
 
@@ -92,7 +94,7 @@ public class ChangeTracksAppearanceTask extends BaseLoadAsyncTask<Void, File, Vo
 		for (GpxParameter parameter : GpxParameter.Companion.getAppearanceParameters()) {
 			if (data.shouldResetParameter(parameter)) {
 				if (gpxFile != null) {
-					item.readGpxAppearanceParameter(gpxFile, parameter);
+					resetToOriginal(item, gpxFile, parameter);
 				}
 			} else {
 				Object value = data.getParameter(parameter);
@@ -106,6 +108,15 @@ public class ChangeTracksAppearanceTask extends BaseLoadAsyncTask<Void, File, Vo
 		SelectedGpxFile selectedGpxFile = selectionHelper.getSelectedFileByPath(item.getFile().absolutePath());
 		if (selectedGpxFile != null) {
 			selectedGpxFile.resetSplitProcessed();
+		}
+	}
+
+	// The line style can't be cleared, so a file without the tag resets the track to solid
+	private void resetToOriginal(@NonNull GpxDataItem item, @NonNull GpxFile gpxFile, @NonNull GpxParameter parameter) {
+		if (parameter == LINE_STYLE) {
+			item.setParameter(LINE_STYLE, gpxFile.getLineStyleType().getTypeName());
+		} else {
+			item.readGpxAppearanceParameter(gpxFile, parameter);
 		}
 	}
 
@@ -126,6 +137,10 @@ public class ChangeTracksAppearanceTask extends BaseLoadAsyncTask<Void, File, Vo
 		Boolean showArrows = data.getParameter(SHOW_ARROWS);
 		if (showArrows != null) {
 			settings.CURRENT_TRACK_SHOW_ARROWS.set(showArrows);
+		}
+		String lineStyle = data.getParameter(LINE_STYLE);
+		if (lineStyle != null) {
+			settings.CURRENT_TRACK_LINE_STYLE.set(GpxLineStyleType.Companion.getLineStyleType(lineStyle).getTypeName());
 		}
 		Boolean showStartFinish = data.getParameter(SHOW_START_FINISH);
 		if (showStartFinish != null) {

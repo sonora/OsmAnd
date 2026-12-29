@@ -150,6 +150,11 @@ public class BinaryMapRouteReaderAdapter {
 			return forward;
 		}
 
+		// X:forward / X:backward -> X
+		public String getNonDirectionalTag() {
+			return forward == 0 ? t : t.substring(0, t.lastIndexOf(':'));
+		}
+
 		public String getTag() {
 			return t;
 		}
@@ -387,11 +392,18 @@ public class BinaryMapRouteReaderAdapter {
 		}
 
 		public void initRouteEncodingRule(int id, String tags, String val) {
-			decodingRules = null;
+			boolean append = id >= routeEncodingRules.size();
+			if (!append) {
+				decodingRules = null;
+			}
 			while (routeEncodingRules.size() <= id) {
 				routeEncodingRules.add(null);
 			}
-			routeEncodingRules.set(id, new RouteTypeRule(tags, val));
+			RouteTypeRule rt = new RouteTypeRule(tags, val);
+			routeEncodingRules.set(id, rt);
+			if (append && decodingRules != null && id > 0) {
+				decodingRules.put(rt.getTag() + "#" + (rt.getValue() == null ? "" : rt.getValue()), id);
+			}
 			if (tags.equals("name")) {
 				nameTypeRule = id;
 			} else if (tags.equals("ref")) {

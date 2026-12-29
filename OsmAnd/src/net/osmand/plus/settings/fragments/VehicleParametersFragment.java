@@ -61,6 +61,9 @@ public class VehicleParametersFragment extends BaseSettingsFragment {
 			GeneralRouter router = app.getRouter(mode);
 			if (router != null) {
 				GeneralRouterProfile routerProfile = router.getProfile();
+				if (routerProfile == GeneralRouterProfile.BOAT) {
+					getPreferenceScreen().setTitle(R.string.vessel_parameters);
+				}
 				String derivedProfile = mode.getDerivedProfile();
 				Map<String, RoutingParameter> parameters = RoutingHelperUtils.getParametersForDerivedProfile(mode, router);
 
@@ -201,7 +204,7 @@ public class VehicleParametersFragment extends BaseSettingsFragment {
 		}
 		Preference defaultSpeedPref = new Preference(ctx);
 		defaultSpeedPref.setKey(DEFAULT_SPEED);
-		defaultSpeedPref.setTitle(R.string.default_speed_setting_title);
+		defaultSpeedPref.setTitle(R.string.travel_speed);
 		defaultSpeedPref.setSummary(R.string.default_speed_setting_descr);
 		defaultSpeedPref.setIcon(getPreferenceIcon(DEFAULT_SPEED));
 		defaultSpeedPref.setLayoutResource(R.layout.preference_with_descr);
@@ -245,8 +248,7 @@ public class VehicleParametersFragment extends BaseSettingsFragment {
 			FragmentActivity activity = getActivity();
 			if (activity != null) {
 				ApplicationMode mode = getSelectedAppMode();
-				VehicleSpeedHelper speedHelper = new VehicleSpeedHelper(app, mode);
-				speedHelper.showSeekbarSettingsDialog(activity);
+				DefaultSpeedFragment.showInstance(activity, mode);
 			}
 			return true;
 		} else if (settings.FUEL_TANK_CAPACITY.getId().equals(key)) {
@@ -313,5 +315,10 @@ public class VehicleParametersFragment extends BaseSettingsFragment {
 			case WEIGHT_RATING -> getPersistentPrefIcon(R.drawable.ic_action_hgv_full_load);
 			default -> null;
 		};
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "vehicle_parameters";
 	}
 }

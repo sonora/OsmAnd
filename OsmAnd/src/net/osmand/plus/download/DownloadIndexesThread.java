@@ -3,7 +3,6 @@ package net.osmand.plus.download;
 import static net.osmand.IndexConstants.BINARY_MAP_INDEX_EXT;
 import static net.osmand.plus.Version.FULL_VERSION_NAME;
 import static net.osmand.plus.download.DownloadOsmandIndexesHelper.getSupportedTtsByLanguages;
-import static net.osmand.plus.download.DownloadValidationManager.MAXIMUM_AVAILABLE_FREE_DOWNLOADS;
 import static net.osmand.plus.download.local.OperationType.BACKUP_OPERATION;
 
 import android.annotation.SuppressLint;
@@ -16,6 +15,7 @@ import android.os.Build;
 import android.view.View;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.UiThread;
 import androidx.appcompat.app.AlertDialog;
 import androidx.fragment.app.FragmentActivity;
@@ -30,14 +30,15 @@ import net.osmand.plus.R;
 import net.osmand.plus.Version;
 import net.osmand.plus.base.BasicProgressAsyncTask;
 import net.osmand.plus.download.DatabaseHelper.HistoryDownloadEntry;
+import net.osmand.plus.download.freeregion.FreeVersionMapDownloads;
 import net.osmand.plus.download.DownloadFileHelper.DownloadFileShowWarning;
 import net.osmand.plus.download.IndexItem.DownloadEntry;
 import net.osmand.plus.download.local.LocalItem;
 import net.osmand.plus.download.local.LocalOperationHelper;
+import net.osmand.plus.feedback.AnalyticsHelper;
 import net.osmand.plus.notifications.OsmandNotification.NotificationType;
 import net.osmand.plus.plugins.PluginsHelper;
 import net.osmand.plus.resources.ResourceManager;
-import net.osmand.plus.settings.backend.preferences.OsmandPreference;
 import net.osmand.plus.utils.AndroidNetworkUtils;
 import net.osmand.plus.utils.AndroidUtils;
 import net.osmand.util.Algorithms;
@@ -59,6 +60,7 @@ public class DownloadIndexesThread {
 
 	private final DatabaseHelper dbHelper;
 	private final DownloadFileHelper downloadFileHelper;
+	private final FreeVersionMapDownloads freeVersionMapDownloads;
 	private final List<BasicProgressAsyncTask<?, ?, ?, ?>> currentRunningTask = Collections.synchronizedList(new ArrayList<>());
 	private final ConcurrentLinkedQueue<IndexItem> indexItemDownloading = new ConcurrentLinkedQueue<>();
 	private final Map<String, List<File>> pendingFilesToDelete = new ConcurrentHashMap<>();
@@ -91,6 +93,12 @@ public class DownloadIndexesThread {
 		updateLoadedFiles();
 		downloadFileHelper = new DownloadFileHelper(app);
 		dbHelper = new DatabaseHelper(app);
+		freeVersionMapDownloads = new FreeVersionMapDownloads(app);
+	}
+
+	@NonNull
+	public FreeVersionMapDownloads getFreeVersionMapDownloads() {
+		return freeVersionMapDownloads;
 	}
 
 	public void updateLoadedFiles() {
@@ -232,19 +240,6 @@ public class DownloadIndexesThread {
 		return false;
 	}
 
-	public int getCountedDownloads() {
-		int i = 0;
-		if (currentDownloadingItem != null && DownloadActivityType.isCountedInDownloads(currentDownloadingItem)) {
-			i++;
-		}
-		for (IndexItem ii : indexItemDownloading) {
-			if (DownloadActivityType.isCountedInDownloads(ii)) {
-				i++;
-			}
-		}
-		return i;
-	}
-
 	public void runReloadIndexFilesSilent() {
 		if (checkRunning(true)) {
 			return;
@@ -263,8 +258,13 @@ public class DownloadIndexesThread {
 		enqueueDownloadFiles(Collections.emptyList(), items);
 	}
 
-	public void runDownloadFileWithPendingCleanup(@NonNull IndexItem item, @NonNull List<File> filesToDelete) {
-		enqueueDownloadFiles(filesToDelete, item);
+	public void runDownloadFilesWithPendingCleanup(@NonNull List<File> filesToDelete, @NonNull IndexItem... items) {
+		enqueueDownloadFiles(filesToDelete, items);
+	}
+
+	/** @return true while the list of maps reloads: nothing can be queued now, the user is asked to wait */
+	public boolean checkReloadRunning() {
+		return getCurrentRunningTask() instanceof ReloadIndexesTask && checkRunning(false);
 	}
 
 	private void enqueueDownloadFiles(@NonNull List<File> filesToDelete, IndexItem... items) {
@@ -450,12 +450,8 @@ public class DownloadIndexesThread {
 
 	private class DownloadIndexesAsyncTask extends BasicProgressAsyncTask<IndexItem, IndexItem, Object, String> implements DownloadFileShowWarning {
 
-		private final OsmandPreference<Integer> downloads;
-
-
 		public DownloadIndexesAsyncTask() {
 			super(app);
-			downloads = app.getSettings().NUMBER_OF_FREE_DOWNLOADS;
 		}
 
 		@Override
@@ -474,6 +470,9 @@ public class DownloadIndexesThread {
 					String name = item.getBasename();
 					int count = dbHelper.getCount(name, DatabaseHelper.DOWNLOAD_ENTRY) + 1;
 					item.setDownloaded(true);
+					// the file may be reindexed only when the queue is done, show it as up to date already
+					item.setOutdated(false);
+					item.setLocalTimestamp(item.getTimestamp());
 					HistoryDownloadEntry entry = new HistoryDownloadEntry(name, count);
 					if (count == 1) {
 						dbHelper.add(entry, DatabaseHelper.DOWNLOAD_ENTRY);
@@ -535,6 +534,7 @@ public class DownloadIndexesThread {
 				boolean forceWifi = downloadFileHelper.isWifiConnected();
 				Set<IndexItem> currentDownloads = new HashSet<>();
 				StringBuilder warnings = new StringBuilder();
+				boolean firstFileReindexed = false;
 				try {
 					while (!indexItemDownloading.isEmpty()) {
 						IndexItem item = indexItemDownloading.poll();
@@ -561,9 +561,6 @@ public class DownloadIndexesThread {
 
 						boolean success = downloadFile(item, filesToReindex, forceWifi);
 						if (success) {
-							if (DownloadActivityType.isCountedInDownloads(item)) {
-								downloads.set(downloads.get() + 1);
-							}
 							if (item.getBasename().equalsIgnoreCase(DownloadResources.WORLD_SEAMARKS_KEY)) {
 								File folder = app.getAppPath(IndexConstants.MAPS_PATH);
 								String fileName = DownloadResources.WORLD_SEAMARKS_OLD_NAME
@@ -586,16 +583,16 @@ public class DownloadIndexesThread {
 								}
 							}
 							publishProgress(item);
-							String warning = reindexFiles(filesToReindex);
-							if (!Algorithms.isEmpty(warning)) {
-								warnings.append(" ").append(warning);
+							// reindexing checks all maps, so do it for the first file (to use it right away)
+							// and then once the queue is done, not after every downloaded file
+							if (!firstFileReindexed || indexItemDownloading.isEmpty()) {
+								firstFileReindexed = true;
+								reindexDownloadedFiles(filesToReindex, warnings);
 							}
-							filesToReindex.clear();
-							// slow down but let update all button work properly
-							indexes.updateOutdatedFiles();
 						}
 					}
 				} finally {
+					reindexDownloadedFiles(filesToReindex, warnings);
 					if (currentDownloadingItem != null) {
 						clearPendingFilesToDelete(currentDownloadingItem);
 					}
@@ -628,13 +625,24 @@ public class DownloadIndexesThread {
 		}
 
 		private boolean validateNotExceedsFreeLimit(@NonNull IndexItem item) {
-			boolean exceed = !Version.isPaidVersion(app)
-					&& DownloadActivityType.isCountedInDownloads(item)
-					&& downloads.get() >= MAXIMUM_AVAILABLE_FREE_DOWNLOADS;
-			if (exceed) {
+			boolean free = freeVersionMapDownloads.canDownload(item);
+			if (!free) {
 				publishProgress(DownloadValidationManager.getFreeVersionMessage(app));
 			}
-			return !exceed;
+			return free;
+		}
+
+		private void reindexDownloadedFiles(@NonNull List<File> filesToReindex, @NonNull StringBuilder warnings) {
+			if (filesToReindex.isEmpty()) {
+				return;
+			}
+			String warning = reindexFiles(filesToReindex);
+			if (!Algorithms.isEmpty(warning)) {
+				warnings.append(" ").append(warning);
+			}
+			filesToReindex.clear();
+			// slow down but let update all button work properly
+			indexes.updateOutdatedFiles();
 		}
 
 		private String reindexFiles(List<File> filesToReindex) {
@@ -677,7 +685,8 @@ public class DownloadIndexesThread {
 				clearPendingFilesToDelete(item);
 				return false;
 			}
-			de.filesToDeleteAfterSuccessfulInstall = pendingFilesToDelete.remove(getTargetFileKey(de.targetFile));
+			// stays pending until the download ends: other items of the same request see it
+			de.filesToDeleteAfterSuccessfulInstall = pendingFilesToDelete.get(getTargetFileKey(de.targetFile));
 			if (de.isAsset) {
 				try {
 					if (ctx != null) {
@@ -705,8 +714,15 @@ public class DownloadIndexesThread {
 					}
 					checkDownload(item, time);
 				} else {
-					app.logMapDownloadEvent("failed", item, time);
+					String details = AnalyticsHelper.getDownloadFailureDetails(app,
+							downloadFileHelper.getFailureReason(), de.targetFile, item.getContentSize());
+					app.logMapDownloadEvent("failed", item, time, details);
 				}
+			}
+			if (result) {
+				pendingFilesToDelete.remove(getTargetFileKey(de.targetFile));
+			} else {
+				clearPendingFilesToDelete(item);
 			}
 			return result;
 		}
@@ -729,7 +745,20 @@ public class DownloadIndexesThread {
 	}
 
 	private void clearPendingFilesToDelete(@NonNull IndexItem item) {
-		pendingFilesToDelete.remove(getTargetFileKey(item.getTargetFile(app)));
+		onPendingFilesDropped(item, pendingFilesToDelete.remove(getTargetFileKey(item.getTargetFile(app))));
+	}
+
+	/** The item was not installed; another queued item of the same request may still delete the files. */
+	private void onPendingFilesDropped(@NonNull IndexItem item, @Nullable List<File> files) {
+		if (files == null) {
+			return;
+		}
+		for (List<File> pendingFiles : pendingFilesToDelete.values()) {
+			if (!Collections.disjoint(pendingFiles, files)) {
+				return;
+			}
+		}
+		freeVersionMapDownloads.onMapsNotReplaced(item, files);
 	}
 
 	@NonNull
@@ -744,7 +773,7 @@ public class DownloadIndexesThread {
 		int downloadTimeSec = (int) (downloadTime / 1000L);
 		params.put("download_time", String.valueOf(downloadTimeSec));
 
-		String url = AndroidNetworkUtils.getHttpProtocol() + "osmand.net/api/check_download";
+		String url = "https://osmand.net/api/check_download";
 		AndroidNetworkUtils.sendRequestAsync(app, url, params, "Check download", false, false, null);
 	}
 }

@@ -8,6 +8,10 @@ import static net.osmand.plus.plugins.weather.WeatherBand.WEATHER_BAND_TEMPERATU
 import static net.osmand.plus.plugins.weather.WeatherBand.WEATHER_BAND_WIND_ANIMATION;
 import static net.osmand.plus.plugins.weather.WeatherBand.WEATHER_BAND_WIND_SPEED;
 
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
@@ -28,6 +32,7 @@ import net.osmand.plus.plugins.weather.WeatherWebClient.WeatherWebClientListener
 import net.osmand.plus.plugins.weather.containers.WeatherTotalCacheSize;
 import net.osmand.plus.plugins.weather.units.WeatherUnit;
 import net.osmand.plus.settings.enums.TemperatureUnitsMode;
+import net.osmand.plus.utils.AndroidUtils;
 import net.osmand.plus.views.corenative.NativeCoreContext;
 import net.osmand.util.Algorithms;
 
@@ -51,6 +56,9 @@ public class WeatherHelper {
 	private final WeatherSettings weatherSettings;
 	private final OfflineForecastHelper offlineForecastHelper;
 	private final Map<Short, WeatherBand> weatherBands = new LinkedHashMap<>();
+	// WeatherTileResourcesManager.getBandSettings() copies all the settings into a new native object,
+	// too much for the layers that only ask on every redraw whether there are any
+	private volatile boolean hasBandSettings;
 	private final AtomicInteger bandsSettingsVersion = new AtomicInteger(0);
 	private final WeatherTotalCacheSize totalCacheSize;
 	private final ExecutorService cacheExecutor = Executors.newSingleThreadExecutor();
@@ -136,11 +144,19 @@ public class WeatherHelper {
 		);
 		webClient.setDownloadStateListener(this::onDownloadStateChanged);
 		webClient.swigReleaseOwnership();
-		weatherTileResourcesManager.setBandSettings(getBandSettings(weatherTileResourcesManager));
+		BandIndexGeoBandSettingsHash bandSettings = getBandSettings(weatherTileResourcesManager);
+		weatherTileResourcesManager.setBandSettings(bandSettings);
+		hasBandSettings = !bandSettings.empty();
 		this.weatherTileResourcesManager = weatherTileResourcesManager;
 		offlineForecastHelper.setWeatherResourcesManager(weatherTileResourcesManager);
 		
 		updateWeatherSource();
+		AndroidUtils.registerBroadcastReceiver(app, Intent.ACTION_DATE_CHANGED, new BroadcastReceiver() {
+			@Override
+			public void onReceive(Context context, Intent intent) {
+				clearOutdatedCacheAsync();
+			}
+		});
 	}
 
 	public boolean shouldUpdateForecastCache() {
@@ -222,11 +238,16 @@ public class WeatherHelper {
 	private boolean updateBandsSettings(@NonNull WeatherTileResourcesManager weatherResourcesManager) {
 		BandIndexGeoBandSettingsHash bandSettings = getBandSettings(weatherResourcesManager);
 		weatherResourcesManager.setBandSettings(bandSettings);
+		hasBandSettings = !bandSettings.empty();
 		bandsSettingsVersion.incrementAndGet();
 		return true;
 	}
 
 	@NonNull
+	public boolean hasBandSettings() {
+		return hasBandSettings;
+	}
+
 	public BandIndexGeoBandSettingsHash getBandSettings(@NonNull WeatherTileResourcesManager resourcesManager) {
 		BandIndexGeoBandSettingsHash bandSettings = new BandIndexGeoBandSettingsHash();
 

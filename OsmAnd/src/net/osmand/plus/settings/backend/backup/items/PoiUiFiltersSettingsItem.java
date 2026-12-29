@@ -14,10 +14,12 @@ import net.osmand.osm.PoiType;
 import net.osmand.plus.OsmandApplication;
 import net.osmand.plus.R;
 import net.osmand.plus.poi.PoiUIFilter;
+import net.osmand.plus.settings.backend.backup.SettingsContext;
 import net.osmand.plus.settings.backend.backup.SettingsHelper;
 import net.osmand.plus.settings.backend.backup.SettingsItemReader;
 import net.osmand.plus.settings.backend.backup.SettingsItemType;
 import net.osmand.plus.settings.backend.backup.SettingsItemWriter;
+import net.osmand.search.core.TopIndexFilter;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -26,6 +28,7 @@ import org.json.JSONObject;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -159,6 +162,7 @@ public class PoiUiFiltersSettingsItem extends CollectionSettingsItem<PoiUIFilter
 					String filterByName = object.getString("filterByName");
 					filter.setFilterByName(filterByName);
 				}
+				filter.setTopIndexFilter(object.optString("topIndexTag", null), object.optString("topIndexValue", null));
 				items.add(filter);
 			}
 		} catch (JSONException e) {
@@ -172,7 +176,7 @@ public class PoiUiFiltersSettingsItem extends CollectionSettingsItem<PoiUIFilter
 	JSONObject writeItemsToJson(@NonNull JSONObject json) {
 		JSONArray jsonArray = new JSONArray();
 		Gson gson = new Gson();
-		Type type = new TypeToken<HashMap<PoiCategory, LinkedHashSet<String>>>() {
+		Type type = new TypeToken<HashMap<String, LinkedHashSet<String>>>() {
 		}.getType();
 		if (!items.isEmpty()) {
 			try {
@@ -181,8 +185,14 @@ public class PoiUiFiltersSettingsItem extends CollectionSettingsItem<PoiUIFilter
 					jsonObject.put("name", filter.getName());
 					jsonObject.put("filterId", filter.getFilterId());
 					jsonObject.put("filterByName", filter.getFilterByName());
+					TopIndexFilter topIndexFilter = filter.getTopIndexFilter();
+					if (topIndexFilter != null) {
+						jsonObject.put("topIndexTag", topIndexFilter.getTag());
+						jsonObject.put("topIndexValue", topIndexFilter.getValue());
+					}
 
 					Map<PoiCategory, LinkedHashSet<String>> acceptedTypes = filter.getAcceptedTypes();
+					Map<String, LinkedHashSet<String>> serializedAcceptedTypes = new LinkedHashMap<>();
 					for (PoiCategory category : acceptedTypes.keySet()) {
 						LinkedHashSet<String> poiTypes = acceptedTypes.get(category);
 						if (poiTypes == null) {
@@ -193,9 +203,10 @@ public class PoiUiFiltersSettingsItem extends CollectionSettingsItem<PoiUIFilter
 							}
 							acceptedTypes.put(category, poiTypes);
 						}
+						serializedAcceptedTypes.put(category.getKeyName(), poiTypes);
 					}
 
-					jsonObject.put("acceptedTypes", gson.toJson(acceptedTypes, type));
+					jsonObject.put("acceptedTypes", gson.toJson(serializedAcceptedTypes, type));
 					jsonArray.put(jsonObject);
 				}
 				json.put("items", jsonArray);
@@ -209,13 +220,13 @@ public class PoiUiFiltersSettingsItem extends CollectionSettingsItem<PoiUIFilter
 
 	@Nullable
 	@Override
-	public SettingsItemReader<? extends SettingsItem> getReader() {
+	public SettingsItemReader<? extends SettingsItem> getReader(@NonNull SettingsContext settingsContext) {
 		return getJsonReader(false);
 	}
 
 	@Nullable
 	@Override
-	public SettingsItemWriter<? extends SettingsItem> getWriter() {
+	public SettingsItemWriter<? extends SettingsItem> getWriter(@NonNull SettingsContext settingsContext) {
 		return getJsonWriter();
 	}
 }

@@ -29,6 +29,7 @@ import net.osmand.plus.base.BaseFullScreenDialogFragment;
 import net.osmand.plus.base.ProgressHelper;
 import net.osmand.plus.helpers.AndroidUiHelper;
 import net.osmand.plus.helpers.FileNameTranslationHelper;
+import net.osmand.plus.helpers.MapFragmentsHelper;
 import net.osmand.plus.settings.backend.backup.items.FileSettingsItem.FileSubtype;
 import net.osmand.plus.settings.datastorage.item.StorageItem;
 import net.osmand.plus.utils.AndroidUtils;
@@ -383,6 +384,12 @@ public class StorageMigrationFragment extends BaseFullScreenDialogFragment imple
 		}
 	}
 
+	public static boolean isSharedStorageMigrationShowing(@NonNull MapFragmentsHelper fragments) {
+		StorageMigrationFragment progress = fragments.getFragment(TAG);
+		return fragments.getFragment(SharedStorageWarningFragment.TAG) != null
+				|| (progress != null && progress.sharedStorageMigration);
+	}
+
 	public static StorageMigrationListener showInstance(@NonNull FragmentManager fragmentManager,
 	                                                    @NonNull StorageItem selectedStorage,
 	                                                    @NonNull StorageItem currentStorage,
@@ -409,6 +416,11 @@ public class StorageMigrationFragment extends BaseFullScreenDialogFragment imple
 			return fragment;
 		}
 		return null;
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "storage_migration";
 	}
 }
 

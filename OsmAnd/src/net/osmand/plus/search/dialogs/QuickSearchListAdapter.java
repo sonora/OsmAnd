@@ -6,7 +6,6 @@ import static net.osmand.plus.search.listitems.QuickSearchListItemType.BOTTOM_SH
 import static net.osmand.plus.search.listitems.QuickSearchListItemType.CARD_DIVIDER;
 import static net.osmand.plus.search.listitems.QuickSearchListItemType.HEADER;
 import static net.osmand.plus.search.listitems.QuickSearchListItemType.SEARCH_MORE;
-import static net.osmand.plus.search.listitems.QuickSearchListItemType.SEARCH_ON_WEB;
 import static net.osmand.plus.search.listitems.QuickSearchListItemType.TOP_SHADOW;
 import static net.osmand.search.core.ObjectType.POI_TYPE;
 
@@ -48,6 +47,7 @@ import net.osmand.search.core.SearchPhrase;
 import net.osmand.search.core.SearchResult;
 import net.osmand.search.core.SearchWord;
 import net.osmand.shared.gpx.GpxHelper;
+import net.osmand.shared.settings.enums.MetricsConstants;
 import net.osmand.util.Algorithms;
 
 import java.text.DateFormat;
@@ -56,6 +56,8 @@ import java.util.Calendar;
 import java.util.List;
 
 public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
+
+	private static final int SPATIAL_SEARCH_RADIUS_STEP = 50;
 
 	private final OsmandApplication app;
 	private final FragmentActivity activity;
@@ -73,7 +75,6 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 	private final int dp1;
 
 	private boolean hasSearchMoreItem;
-	private boolean hasSearchOnWebItem;
 
 	private OnSelectionListener selectionListener;
 	private boolean selectionMode;
@@ -130,7 +131,10 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 	}
 
 	public void setUseMapCenter(boolean useMapCenter) {
-		this.useMapCenter = useMapCenter;
+		if (this.useMapCenter != useMapCenter) {
+			this.useMapCenter = useMapCenter;
+			notifyDataSetChanged();
+		}
 	}
 
 	public void setExploreHistoryCard(boolean exploreHistoryCard) {
@@ -171,13 +175,10 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 		setNotifyOnChange(false);
 		clear();
 		hasSearchMoreItem = false;
-		hasSearchOnWebItem = false;
 		for (QuickSearchListItem item : items) {
 			add(item);
 			if (!hasSearchMoreItem && item.getType() == SEARCH_MORE) {
 				hasSearchMoreItem = true;
-			} else if (!hasSearchOnWebItem && item.getType() == SEARCH_ON_WEB) {
-				hasSearchOnWebItem = true;
 			}
 		}
 		setNotifyOnChange(true);
@@ -185,32 +186,26 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 	}
 
 	public void addListItem(@NonNull QuickSearchListItem item) {
-		if ((hasSearchMoreItem && item.getType() == SEARCH_MORE)
-				|| (hasSearchOnWebItem && item.getType() == SEARCH_ON_WEB)) {
+		if (hasSearchMoreItem && item.getType() == SEARCH_MORE) {
 			return;
 		}
 		setNotifyOnChange(false);
 		add(item);
 		if (item.getType() == SEARCH_MORE) {
 			hasSearchMoreItem = true;
-		} else if (item.getType() == SEARCH_ON_WEB) {
-			hasSearchOnWebItem = true;
 		}
 		setNotifyOnChange(true);
 		notifyDataSetChanged();
 	}
 
 	public void insertListItem(@NonNull QuickSearchListItem item, int index) {
-		if ((hasSearchMoreItem && item.getType() == SEARCH_MORE)
-				|| (hasSearchOnWebItem && item.getType() == SEARCH_ON_WEB)) {
+		if (hasSearchMoreItem && item.getType() == SEARCH_MORE) {
 			return;
 		}
 		setNotifyOnChange(false);
 		insert(item, index);
 		if (item.getType() == SEARCH_MORE) {
 			hasSearchMoreItem = true;
-		} else if (item.getType() == SEARCH_ON_WEB) {
-			hasSearchOnWebItem = true;
 		}
 		setNotifyOnChange(true);
 		notifyDataSetChanged();
@@ -224,7 +219,7 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 		QuickSearchListItem item = getItem(position);
 		QuickSearchListItemType type = item != null ? item.getType() : null;
 		return type != null && type != HEADER && type != TOP_SHADOW && type != BOTTOM_SHADOW
-				&& type != SEARCH_MORE && type != SEARCH_ON_WEB;
+				&& type != SEARCH_MORE;
 	}
 
 	@Override
@@ -252,8 +247,6 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 			view = bindFreeVersionBannerItem(convertView);
 		} else if (type == SEARCH_MORE) {
 			view = bindSearchMoreItem(convertView, listItem);
-		} else if (type == SEARCH_ON_WEB) {
-			view = bindSearchOnWebItem(convertView, listItem);
 		} else if (type == QuickSearchListItemType.BUTTON) {
 			if (listItem instanceof QuickSearchSimpleButtonListItem) {
 				view = bindSimpleButtonItem(convertView, listItem);
@@ -281,9 +274,7 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 			view = bindDisabledHistoryItem(listItem, convertView);
 		} else {
 			view = bindSearchResultItem(position, convertView, listItem);
-			useBigDividerMargin = searchResult != null && searchResult.objectType != ObjectType.POI &&
-					searchResult.objectType != ObjectType.INDEX_ITEM &&
-					searchResult.objectType != ObjectType.GPX_TRACK;
+			useBigDividerMargin = !isLayoutIdChanged(view, R.layout.search_list_item);
 		}
 
 		setupBackground(position, view, listItem);
@@ -304,9 +295,8 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 		String textTitle;
 		int minimalSearchRadius = searchUICore.getMinimalSearchRadius(searchPhrase);
 		if (searchUICore.isSearchMoreAvailable(searchPhrase) && minimalSearchRadius != Integer.MAX_VALUE) {
-			double rd = OsmAndFormatter.calculateRoundedDist(minimalSearchRadius, app);
 			textTitle = app.getString(R.string.nothing_found_in_radius) + " "
-					+ OsmAndFormatter.getFormattedDistance((float) rd, app, OsmAndFormatterParams.NO_TRAILING_ZEROS);
+					+ getFormattedSearchRadius(app, searchPhrase, minimalSearchRadius);
 		} else {
 			textTitle = app.getString(R.string.search_nothing_found);
 		}
@@ -375,9 +365,8 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 		String textTitle;
 		int minimalSearchRadius = searchUICore.getMinimalSearchRadius(searchPhrase);
 		if (searchUICore.isSearchMoreAvailable(searchPhrase) && minimalSearchRadius != Integer.MAX_VALUE) {
-			double rd = OsmAndFormatter.calculateRoundedDist(minimalSearchRadius, app);
 			textTitle = app.getString(R.string.nothing_found_in_radius) + " "
-					+ OsmAndFormatter.getFormattedDistance((float) rd, app, OsmAndFormatterParams.NO_TRAILING_ZEROS);
+					+ getFormattedSearchRadius(app, searchPhrase, minimalSearchRadius);
 		} else {
 			textTitle = app.getString(R.string.search_nothing_found);
 		}
@@ -405,22 +394,6 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 				searchMoreItem.onSecondaryButtonClick();
 			}
 		});
-		return view;
-	}
-
-	private View bindSearchOnWebItem(@Nullable View convertView,
-	                                 @NonNull QuickSearchListItem listItem) {
-		View view = getConvertView(convertView, R.layout.search_more_list_item);
-		QuickSearchSearchOnWebListItem searchOnWebItem = (QuickSearchSearchOnWebListItem) listItem;
-
-		view.findViewById(R.id.empty_search).setVisibility(View.GONE);
-		view.findViewById(R.id.more_divider).setVisibility(View.GONE);
-		view.findViewById(R.id.secondary_button).setVisibility(View.GONE);
-
-		View primaryButton = view.findViewById(R.id.primary_button);
-		primaryButton.setVisibility(View.VISIBLE);
-		primaryButton.setOnClickListener(searchOnWebItem.getOnClickListener());
-		((TextView) view.findViewById(R.id.title)).setText(searchOnWebItem.getName());
 		return view;
 	}
 
@@ -533,7 +506,12 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 			SearchResultViewHolder.bindCoordinatesSearchResult(view, listItem);
 			updateCompass(view, listItem, updateLocationViewCache, useMapCenter);
 			setupCheckBox(position, view, listItem);
-		} else if (listItem.isLegacyHistoryItem()) {
+		} else if (searchResult != null && searchResult.objectType == ObjectType.POI_TYPE && listItem.isHistoryItem()) {
+			view = getConvertView(convertView, R.layout.search_category_list_item);
+			SearchResultViewHolder.bindSearchResult(view, listItem, calendar);
+			updateCompass(view, listItem, updateLocationViewCache, useMapCenter);
+			setupCheckBox(position, view, listItem);
+		} else if (listItem.isHistoryItem()) {
 			view = getConvertView(convertView, R.layout.search_legacy_history_list_item);
 			SearchResultViewHolder.bindSearchResult(view, listItem, calendar);
 			updateCompass(view, listItem, updateLocationViewCache, useMapCenter);
@@ -700,7 +678,6 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 			} else {
 				divider.setVisibility(View.VISIBLE);
 				if (nextItemType == SEARCH_MORE
-						|| nextItemType == SEARCH_ON_WEB
 						|| listItem.getType() == QuickSearchListItemType.SELECT_ALL) {
 					LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp1);
 					p.setMargins(0, 0, 0, 0);
@@ -719,13 +696,37 @@ public class QuickSearchListAdapter extends ArrayAdapter<QuickSearchListItem> {
 		SearchWord word = searchPhrase.getLastSelectedWord();
 		SearchUICore searchUICore = app.getSearchUICore().getCore();
 		if (word != null && word.getType() != null && word.getType().equals(POI_TYPE)) {
-			float rd = (float) OsmAndFormatter.calculateRoundedDist(
-					searchUICore.getNextSearchRadius(searchPhrase), app);
 			return app.getString(R.string.increase_search_radius_to,
-					OsmAndFormatter.getFormattedDistance(rd, app, OsmAndFormatterParams.NO_TRAILING_ZEROS));
+					getFormattedSearchRadius(app, searchPhrase, searchUICore.getNextSearchRadius(searchPhrase)));
 		} else {
 			return app.getString(R.string.increase_search_radius);
 		}
+	}
+
+	@NonNull
+	public static String getFormattedSearchRadius(@NonNull OsmandApplication app,
+	                                              @NonNull SearchPhrase searchPhrase, int radius) {
+		if (app.getSearchUICore().getCore().isSpatialSearchRadius(searchPhrase)) {
+			OsmAndFormatterParams params = new OsmAndFormatterParams();
+			params.setForcePreciseValue(true);
+			params.setExtraDecimalPrecision(0);
+			return OsmAndFormatter.getFormattedDistance(roundSpatialSearchRadius(app, radius), app, params);
+		}
+		float rd = (float) OsmAndFormatter.calculateRoundedDist(radius, app);
+		return OsmAndFormatter.getFormattedDistance(rd, app, OsmAndFormatterParams.NO_TRAILING_ZEROS);
+	}
+
+	// the spatial search radii are whole km (300, 400, 500, 700): km are shown as is, mi and nm rounded to 50
+	private static float roundSpatialSearchRadius(@NonNull OsmandApplication app, int radius) {
+		MetricsConstants mc = app.getSettings().METRIC_SYSTEM.get();
+		if (mc == MetricsConstants.KILOMETERS_AND_METERS) {
+			return radius;
+		}
+		boolean nauticalMiles = mc == MetricsConstants.NAUTICAL_MILES_AND_METERS
+				|| mc == MetricsConstants.NAUTICAL_MILES_AND_FEET;
+		float mainUnitInMeters = nauticalMiles ? OsmAndFormatter.METERS_IN_ONE_NAUTICALMILE : OsmAndFormatter.METERS_IN_ONE_MILE;
+		long mainUnits = Math.round(radius / mainUnitInMeters / SPATIAL_SEARCH_RADIUS_STEP) * SPATIAL_SEARCH_RADIUS_STEP;
+		return Math.max(SPATIAL_SEARCH_RADIUS_STEP, mainUnits) * mainUnitInMeters;
 	}
 
 	public void toggleCheckbox(int position, CheckBox ch) {

@@ -38,6 +38,7 @@ The `:OsmAnd-shared` module is a **Kotlin Multiplatform (KMP)** library designed
   - `kotlinx-datetime`: For date and time operations.
   - `okio`: For cross-platform I/O.
   - `stately`: For concurrent collections.
+- **Editing rules:** `OsmAnd-shared` is also compiled by the iOS app and by the standalone JVM build. Keep both compiling: an `actual` for every `expect` in each platform source set, no JVM-only imports in `commonMain`, and no removal of overloads or `@Jvm*`/`@Throws` annotations that Swift or Java callers use. When a change has to break compatibility anyway, name the affected declarations and consumers in the reply and in the pull request.
 
 ## 4. Architecture & Key Components
 ### Plugin Architecture
@@ -89,7 +90,8 @@ Use Gradle to build the project.
 Many resources (icons, fonts, voice files) are not in the main `res` folder but are collected from `../../resources` during the build process via the `collectExternalResources` task.
 
 ## 7. Coding Standards & Best Practices
-- **UI Design:** Follow **Google Material Design** and standard **Android development guidelines** for all new layouts and components.
+- **UI Design:** For new Material 3 UI, follow `OsmAnd/ui-guidelines/README.md`, then Google Material 3 and Android development guidelines.
+- **Code structure and naming:** For new Java and Kotlin code, follow `OsmAnd/code-guidelines/README.md` (no all-static classes, no `Helper` / `Api` / `Manager` names, one class per feature, `MapActivity` stays thin, one-time actions after an update go through `AppVersionUpgradeOnInit`).
 - **Logging:** Use `PlatformUtil.getLog(YourClass.class)` for logging. Do not use `android.util.Log` directly in core classes to maintain portability.
 - **Dependency Injection:** The project uses manual dependency injection. Key services and helpers are accessible via `OsmandApplication`.
 - **Theming & Resources:** When creating or modifying UI, ensure consistency by utilizing and updating existing resource files:
@@ -104,6 +106,7 @@ Many resources (icons, fonts, voice files) are not in the main `res` folder but 
 - **Follow existing style:** OsmAnd has a long history, so consistency with existing code is crucial.
 - **Resource handling:** Be aware that many resources are dynamically collected; check `OsmAnd/build-common.gradle` for details.
 - **Android API compatibility** The app must work on every supported Android version starting from minSdk. Do not call newer platform APIs unless they are guarded by an SDK-version check or accessed through a compatible AndroidX/helper API.
+- **Android Auto:** A car action that sends the driver to the phone (activity, permission, purchase, sign-in) must use `ParkedOnlyOnClickListener.create(...)`, or Google Play rejects the release ("Visual info on phone"). Check it in the Desktop Head Unit with `restrict all` (driving) and `restrict none` (parked).
 
 ## 8. Common Tasks for Agents
 - **Adding a new Setting:** Register it in `OsmandSettings` and add it to the relevant settings fragment.
@@ -111,6 +114,7 @@ Many resources (icons, fonts, voice files) are not in the main `res` folder but 
 - **Modifying Map UI:** Look into `net.osmand.plus.views.OsmandMapTileView` and its layers.
 - **Extending Search:** Check `net.osmand.plus.search` and `net.osmand.search.core`.
 - **Updating Plugins:** Most plugin-specific code is in `net.osmand.plus.plugins`.
+- **Release notes / "What's new":** format and where they are used (app sheet, Google Play upload) — `releases/RELEASE_NOTES.md`.
 
 ## 9. Restrictions
 - **Building Gradle project:** You may run Gradle build tasks to verify that a change compiles (see section 6). Prefer the narrowest task that proves the point (a module `assembleDebug` or a targeted `compile*` task over a full build), and when a build is not needed use fast checks instead - `git diff --check`, XML/resource syntax validation, or an isolated test with an already-available runtime.

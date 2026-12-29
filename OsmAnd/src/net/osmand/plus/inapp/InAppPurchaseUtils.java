@@ -15,6 +15,7 @@ public class InAppPurchaseUtils {
 	public static final int HMD_PROMO_YEARS = 3;
 	public static final int HUGEROCK_PROMO_MONTHS = 6;
 	public static final int TRIPLTEK_PROMO_MONTHS = 12;
+	private static final boolean ANDROID_AUTO_FREE = true;
 	private static final long ANDROID_AUTO_START_DATE_MS = 10L * 1000L * 60L * 60L * 24L; // 10 days
 
 	public static boolean isFullVersionPurchased(@NonNull OsmandApplication app) {
@@ -51,51 +52,50 @@ public class InAppPurchaseUtils {
 
 
 	public static boolean isFullVersionAvailable(@NonNull OsmandApplication app) {
-		return isFullVersionAvailable(app, true);
-	}
-
-	public static boolean isFullVersionAvailable(@NonNull OsmandApplication app, boolean checkDevBuild) {
-		return isFullVersionPurchased(app) || checkDeveloperBuildIfNeeded(app, checkDevBuild);
+		return isFullVersionPurchased(app) || Version.isDeveloperBuild(app);
 	}
 
 	public static boolean isMapsPlusAvailable(@NonNull OsmandApplication app) {
-		return isMapsPlusAvailable(app, true);
-	}
-
-	public static boolean isMapsPlusAvailable(@NonNull OsmandApplication app, boolean checkDevBuild) {
-		return isMapsPlusPurchased(app) || checkDeveloperBuildIfNeeded(app, checkDevBuild);
+		return isMapsPlusPurchased(app) || Version.isDeveloperBuild(app);
 	}
 
 	public static boolean isOsmAndProAvailable(@NonNull OsmandApplication app) {
-		return isOsmAndProAvailable(app, true);
+		return hasOsmAndPro(app) || Version.isDeveloperBuild(app);
 	}
 
-	public static boolean isOsmAndProAvailable(@NonNull OsmandApplication app, boolean checkDevBuild) {
-		return isOsmAndProPurchased(app) || isPromoSubscribed(app) || checkDeveloperBuildIfNeeded(app, checkDevBuild);
-	}
-
-	private static boolean checkDeveloperBuildIfNeeded(@NonNull OsmandApplication app, boolean shouldCheck) {
-		return shouldCheck && Version.isDeveloperBuild(app);
+	public static boolean isPaidVersion(@NonNull OsmandApplication app) {
+		return hasPaidVersion(app) || Version.isDeveloperBuild(app);
 	}
 
 	public static boolean isSubscribedToAny(@NonNull OsmandApplication app) {
-		return isSubscribedToAny(app, true);
-	}
-
-	public static boolean isSubscribedToAny(@NonNull OsmandApplication app, boolean checkDevBuild) {
-		return checkDeveloperBuildIfNeeded(app, checkDevBuild)
-				|| isMapsPlusAvailable(app, checkDevBuild)
-				|| isOsmAndProAvailable(app, checkDevBuild)
-				|| isMapperUpdatesSubscribed(app)
-				|| isLiveUpdatesPurchased(app)
-				|| isBrandPromoAvailable(app);
+		return hasAnySubscription(app) || Version.isDeveloperBuild(app);
 	}
 
 	public static boolean isLiveUpdatesAvailable(@NonNull OsmandApplication app) {
+		return hasLiveUpdates(app) || Version.isDeveloperBuild(app);
+	}
+
+	// has*: what the user owns (purchases, promos, the paid OsmAnd+ app), a developer build does not count
+	public static boolean hasFullVersion(@NonNull OsmandApplication app) {
+		return !Version.isFreeVersion(app) || isFullVersionPurchased(app);
+	}
+
+	public static boolean hasOsmAndPro(@NonNull OsmandApplication app) {
+		return isOsmAndProPurchased(app) || isPromoSubscribed(app);
+	}
+
+	public static boolean hasPaidVersion(@NonNull OsmandApplication app) {
+		return hasFullVersion(app) || hasAnySubscription(app);
+	}
+
+	private static boolean hasAnySubscription(@NonNull OsmandApplication app) {
+		return hasLiveUpdates(app) || isMapsPlusPurchased(app);
+	}
+
+	private static boolean hasLiveUpdates(@NonNull OsmandApplication app) {
 		return isLiveUpdatesPurchased(app)
-				|| isOsmAndProAvailable(app)
+				|| hasOsmAndPro(app)
 				|| isMapperUpdatesSubscribed(app)
-				|| checkDeveloperBuildIfNeeded(app, true)
 				|| isBrandPromoAvailable(app);
 	}
 
@@ -111,7 +111,7 @@ public class InAppPurchaseUtils {
 	}
 
 	public static boolean isAstronomyAvailable(@NonNull OsmandApplication app) {
-		return Version.isPaidVersion(app) || checkDeveloperBuildIfNeeded(app, true);
+		return isPaidVersion(app);
 	}
 
 	public static boolean isProWidgetsAvailable(@NonNull OsmandApplication app) {
@@ -128,7 +128,7 @@ public class InAppPurchaseUtils {
 	}
 
 	public static boolean isBackupAvailable(@NonNull OsmandApplication app) {
-		return isOsmAndProAvailable(app);
+		return hasOsmAndPro(app);
 	}
 
 	public static boolean isWeatherAvailable(@NonNull OsmandApplication app) {
@@ -144,25 +144,23 @@ public class InAppPurchaseUtils {
 	}
 
 	public static boolean isDepthContoursAvailable(@NonNull OsmandApplication app) {
-		return isDepthContoursPurchased(app) || Version.isPaidVersion(app) ||
-				checkDeveloperBuildIfNeeded(app, true);
+		return isDepthContoursPurchased(app) || isPaidVersion(app);
 	}
 
 	public static boolean isContourLinesAvailable(@NonNull OsmandApplication app) {
-		return isContourLinesPurchased(app) || Version.isPaidVersion(app) ||
-				checkDeveloperBuildIfNeeded(app, true);
+		return isContourLinesPurchased(app) || isPaidVersion(app);
 	}
 
 	public static boolean isGridColorAvailable(@NonNull OsmandApplication app) {
-		return Version.isPaidVersion(app) || checkDeveloperBuildIfNeeded(app, true);
+		return isPaidVersion(app);
 	}
 
 	public static boolean isBuildingsCustomColorAvailable(@NonNull OsmandApplication app) {
-		return Version.isPaidVersion(app) || checkDeveloperBuildIfNeeded(app, true);
+		return isPaidVersion(app);
 	}
 
 	public static boolean isCustomWidgetBackgroundColorAvailable(@NonNull OsmandApplication app) {
-		return Version.isPaidVersion(app);
+		return isPaidVersion(app);
 	}
 
 	public static boolean isGradientEditorAvailable(@NonNull OsmandApplication app) {
@@ -170,10 +168,13 @@ public class InAppPurchaseUtils {
 	}
 
 	public static boolean isAndroidAutoAvailable(@NonNull OsmandApplication app) {
+		if (ANDROID_AUTO_FREE) {
+			return true;
+		}
 		long time = System.currentTimeMillis();
 		long installTime = Math.max(Version.getUpdateTime(app), Version.getInstallTime(app));
 		if (time >= installTime + ANDROID_AUTO_START_DATE_MS) {
-			return checkDeveloperBuildIfNeeded(app, true) || Version.isPaidVersion(app);
+			return isPaidVersion(app);
 		}
 		return true;
 	}

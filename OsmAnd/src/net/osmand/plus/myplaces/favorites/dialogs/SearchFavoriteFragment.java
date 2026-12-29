@@ -466,7 +466,7 @@ public class SearchFavoriteFragment extends BaseFullScreenDialogFragment impleme
 				FavoriteMenu favoriteMenu = new FavoriteMenu(app, app.getUIUtilities(), requireMyPlacesActivity());
 				favoriteMenu.showPointsSelectOptionsMenu(actionButton, selectedPoints, null, nightMode,
 						createCategorySelectionListener(null, selectedPoints),
-						SearchFavoriteFragment.this, SearchFavoriteFragment.this);
+						SearchFavoriteFragment.this, null, SearchFavoriteFragment.this);
 			}
 		});
 
@@ -586,8 +586,7 @@ public class SearchFavoriteFragment extends BaseFullScreenDialogFragment impleme
 					}
 					selectionHelper.clearSelectedItems();
 				} else if (pointToMove != null) {
-					helper.editFavouriteName(pointToMove, pointToMove.getName(), category,
-							pointToMove.getDescription(), pointToMove.getAddress());
+					helper.editFavouritesGroup(Collections.singletonList(pointToMove), category);
 				}
 				updateAfterMove();
 			}
@@ -700,5 +699,10 @@ public class SearchFavoriteFragment extends BaseFullScreenDialogFragment impleme
 			fragment.setTargetFragment(target, 0);
 			fragment.show(manager, TAG);
 		}
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "search_favorite";
 	}
 }

@@ -4,7 +4,6 @@ import static net.osmand.core.android.MapRendererContext.POI_SYMBOL_SECTION;
 import static net.osmand.osm.MapPoiTypes.ROUTE_ARTICLE_POINT;
 
 import android.content.Context;
-import android.graphics.Bitmap;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -35,7 +34,6 @@ import net.osmand.plus.R;
 import net.osmand.plus.card.color.palette.solid.data.DefaultColors;
 import net.osmand.plus.plugins.PluginsHelper;
 import net.osmand.plus.render.RenderingIcons;
-import net.osmand.plus.utils.NativeUtilities;
 import net.osmand.plus.views.PointImageDrawable;
 import net.osmand.plus.views.PointImageUtils;
 import net.osmand.plus.views.layers.base.OsmandMapLayer.MapLayerData;
@@ -58,8 +56,11 @@ public class POITileProvider extends interface_MapTiledCollectionProvider {
 	private final float textScale;
 	private final float density;
 	private final PointI offset;
+	private final boolean customObjects;
 
 	private final MapLayerData<List<Amenity>> layerData;
+	private final IconPixelsCache<PointImageDrawable> bigIconsCache = new IconPixelsCache<>();
+	private final IconPixelsCache<PointImageDrawable> smallIconsCache = new IconPixelsCache<>();
 	private MapTiledCollectionProvider providerInstance;
 
 	private static class POICollectionPoint extends interface_MapTiledCollectionPoint {
@@ -67,12 +68,21 @@ public class POITileProvider extends interface_MapTiledCollectionProvider {
 		private final Context ctx;
 		private final Amenity amenity;
 		private final float textScale;
+		private final IconPixelsCache<PointImageDrawable> bigIconsCache;
+		private final IconPixelsCache<PointImageDrawable> smallIconsCache;
 		private final PointI point31;
+		private final boolean customObject;
 
-		public POICollectionPoint(@NonNull Context ctx, @NonNull Amenity amenity, float textScale) {
+		public POICollectionPoint(@NonNull Context ctx, @NonNull Amenity amenity, float textScale,
+		                          @NonNull IconPixelsCache<PointImageDrawable> bigIconsCache,
+		                          @NonNull IconPixelsCache<PointImageDrawable> smallIconsCache,
+		                          boolean customObject) {
 			this.ctx = ctx;
 			this.amenity = amenity;
 			this.textScale = textScale;
+			this.customObject = customObject;
+			this.bigIconsCache = bigIconsCache;
+			this.smallIconsCache = smallIconsCache;
 			LatLon latLon = amenity.getLocation();
 			this.point31 = new PointI(MapUtils.get31TileNumberX(latLon.getLongitude()),
 					MapUtils.get31TileNumberY(latLon.getLatitude()));
@@ -94,26 +104,38 @@ public class POITileProvider extends interface_MapTiledCollectionProvider {
 			return point31;
 		}
 
+		private boolean hasFullSizeIcon() {
+			if (!customObject || amenity.getGpxIcon() != null) {
+				return true;
+			}
+			OsmandApplication app = (OsmandApplication) ctx.getApplicationContext();
+			return !app.getPoiTypes().isOtherCategory(amenity.getType());
+		}
+
 		@Override
 		public SingleSkImage getImageBitmap(boolean isFullSize) {
-			Bitmap bitmap = null;
-			if (isFullSize) {
+			if (isFullSize && hasFullSizeIcon()) {
 				String id = amenity.getGpxIcon();
 				if (id == null) {
 					id = RenderingIcons.getIconNameForAmenity(ctx, amenity);
 				}
-				if (id != null) {
+				if (id != null || customObject) {
+					int iconId = RenderingIcons.getResIdOrDefault(ctx, id, R.drawable.mx_special_marker);
 					PointImageDrawable pointImageDrawable = PointImageUtils.getOrCreate(ctx, getColor(),
-							true, RenderingIcons.getResId(id));
-					pointImageDrawable.setAlpha(0.8f);
-					bitmap = pointImageDrawable.getBigMergedBitmap(textScale, false);
+							true, iconId);
+					return bigIconsCache.getImage(pointImageDrawable, drawable -> {
+						drawable.setAlpha(0.8f);
+						return drawable.getBigMergedBitmap(textScale, false);
+					});
 				}
+				return SwigUtilities.nullSkImage();
 			} else {
 				PointImageDrawable pointImageDrawable = PointImageUtils.getOrCreate(ctx, getColor(), true);
-				pointImageDrawable.setAlpha(0.8f);
-				bitmap = pointImageDrawable.getSmallMergedBitmap(textScale);
+				return smallIconsCache.getImage(pointImageDrawable, drawable -> {
+					drawable.setAlpha(0.8f);
+					return drawable.getSmallMergedBitmap(textScale);
+				});
 			}
-			return bitmap != null ? NativeUtilities.createSkImageFromBitmap(bitmap) : SwigUtilities.nullSkImage();
 		}
 
 		@Override
@@ -132,7 +154,7 @@ public class POITileProvider extends interface_MapTiledCollectionProvider {
 
 	public POITileProvider(@NonNull Context context, MapLayerData<List<Amenity>> layerData,
 	                       int baseOrder, boolean textVisible, @Nullable TextRasterizer.Style textStyle,
-	                       float textScale, float density) {
+	                       float textScale, float density, boolean customObjects) {
 		this.ctx = context;
 		this.layerData = layerData;
 		this.baseOrder = baseOrder;
@@ -141,6 +163,11 @@ public class POITileProvider extends interface_MapTiledCollectionProvider {
 		this.textScale = textScale;
 		this.density = density;
 		this.offset = new PointI(0, 0);
+		this.customObjects = customObjects;
+	}
+
+	public boolean isCustomObjects() {
+		return customObjects;
 	}
 
 	public void drawSymbols(@NonNull MapRendererView mapRenderer) {
@@ -250,7 +277,7 @@ public class POITileProvider extends interface_MapTiledCollectionProvider {
 			LatLon latLon = amenity.getLocation();
 			if (latLonBounds.contains(latLon.getLongitude(), latLon.getLatitude(),
 					latLon.getLongitude(), latLon.getLatitude())) {
-				POICollectionPoint point = new POICollectionPoint(ctx, amenity, textScale);
+				POICollectionPoint point = new POICollectionPoint(ctx, amenity, textScale, bigIconsCache, smallIconsCache, customObjects);
 				res.add(point.instantiateProxy(true));
 				point.swigReleaseOwnership();
 			}

@@ -8,7 +8,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import net.osmand.CollatorStringMatcher.StringMatcherMode;
-import net.osmand.IndexConstants;
 import net.osmand.binary.BinaryMapIndexReader;
 import net.osmand.binary.BinaryMapIndexReaderStats.SearchStat;
 import net.osmand.data.Amenity;
@@ -44,7 +43,9 @@ import net.osmand.plus.poi.PoiUIFilter;
 import net.osmand.plus.resources.ResourceManager.ResourceListener;
 import net.osmand.plus.search.history.HistoryEntry;
 import net.osmand.plus.search.history.SearchHistoryHelper;
+import net.osmand.plus.search.listitems.QuickSearchListItem;
 import net.osmand.plus.settings.backend.OsmandSettings;
+import net.osmand.plus.shared.SharedUtil;
 import net.osmand.plus.track.data.GPXInfo;
 import net.osmand.plus.track.helpers.GpxUiHelper;
 import net.osmand.plus.track.helpers.SelectedGpxFile;
@@ -61,15 +62,16 @@ import net.osmand.search.core.SearchPhrase;
 import net.osmand.search.core.SearchPhrase.NameStringMatcher;
 import net.osmand.search.core.SearchResult;
 import net.osmand.search.core.SearchSettings;
+import net.osmand.shared.gpx.GpxDataItem;
 import net.osmand.shared.gpx.primitives.WptPt;
 import net.osmand.util.Algorithms;
+import net.osmand.util.SearchAlgorithms;
 
-import java.io.File;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 
 public class QuickSearchHelper implements ResourceListener {
@@ -82,17 +84,24 @@ public class QuickSearchHelper implements ResourceListener {
 	public static final int SEARCH_WPT_OBJECT_PRIORITY = 152;
 	public static final int SEARCH_TRACK_API_PRIORITY = 150;
 	public static final int SEARCH_TRACK_OBJECT_PRIORITY = 153;
+	public static final int SEARCH_GPX_MAX_RESULTS = 7;
+	public static final int SEARCH_GPX_MAX_RESULTS_PER_TYPE = 4;
 	public static final int SEARCH_INDEX_ITEM_API_PRIORITY = 150;
 	public static final int SEARCH_INDEX_ITEM_PRIORITY = 150;
 	public static final int SEARCH_HISTORY_API_PRIORITY = 150;
 	public static final int SEARCH_HISTORY_OBJECT_PRIORITY = 154;
 	public static final int SEARCH_ONLINE_API_PRIORITY = 500;
 	public static final int SEARCH_ONLINE_AMENITY_PRIORITY = 500;
+	// maps around the search location the spatial search reads
+	private static final int SPATIAL_SEARCH_MAPS_RADIUS = 100_000;
 
 	private final OsmandApplication app;
 	private final SearchUICore core;
 	private SearchResultCollection resultCollection;
+	private List<QuickSearchListItem> spatialItemsOnMap;
 	private boolean mapsIndexed;
+	private boolean spatialSearch;
+	private List<String> mapsWithoutSpatialSearch = Collections.emptyList();
 
 	public QuickSearchHelper(OsmandApplication app) {
 		this.app = app;
@@ -119,13 +128,23 @@ public class QuickSearchHelper implements ResourceListener {
 		this.resultCollection = resultCollection;
 	}
 
+	@Nullable
+	public List<QuickSearchListItem> getSpatialItemsOnMap() {
+		return spatialItemsOnMap;
+	}
+
+	public void setSpatialItemsOnMap(@Nullable List<QuickSearchListItem> spatialItemsOnMap) {
+		this.spatialItemsOnMap = spatialItemsOnMap;
+	}
+
 	public void initSearchUICore() {
 		mapsIndexed = false;
 		setRepositoriesForSearchUICore(app);
 		core.clearAPIs();
 		core.resetSearch();
 		resultCollection = null;
-		core.init(useSpatialTextSearch());
+		spatialSearch = useSpatialTextSearch();
+		core.init(spatialSearch);
 
 		registerNonMapSearchAPIs();
 		refreshCustomPoiFilters();
@@ -150,7 +169,29 @@ public class QuickSearchHelper implements ResourceListener {
 	}
 
 	private boolean useSpatialTextSearch() {
-		return app.getSettings().USE_SPATIAL_TEXT_SEARCH.get();
+		return app.getSettings().USE_SPATIAL_TEXT_SEARCH.get() && mapsWithoutSpatialSearch.isEmpty();
+	}
+
+	// the old search works while a map around the search location is older than the spatial search needs
+	public boolean updateSearchEngine(@Nullable LatLon location) {
+		mapsWithoutSpatialSearch = location == null ? Collections.emptyList()
+				: app.getResourceManager().getMapsWithoutSpatialSearch(location, SPATIAL_SEARCH_MAPS_RADIUS);
+		boolean spatial = useSpatialTextSearch();
+		if (spatialSearch != spatial) {
+			// as initSearchUICore, but keeps the search phrase; a running search keeps its copy of the apis
+			spatialSearch = spatial;
+			core.clearAPIs();
+			core.init(spatial);
+			registerNonMapSearchAPIs();
+			refreshCustomPoiFilters();
+			return true;
+		}
+		return false;
+	}
+
+	@NonNull
+	public List<String> getMapsWithoutSpatialSearch() {
+		return app.getSettings().USE_SPATIAL_TEXT_SEARCH.get() ? mapsWithoutSpatialSearch : Collections.emptyList();
 	}
 
 	public void refreshCustomPoiFilters() {
@@ -206,6 +247,22 @@ public class QuickSearchHelper implements ResourceListener {
 		return amenitySearch.searchDetailedAmenity(request, settings);
 	}
 
+	@Nullable
+	public Amenity findAmenity(@NonNull Amenity amenity) {
+		AmenitySearcher amenitySearch = app.getResourceManager().getAmenitySearcher();
+		AmenitySearcher.Settings settings = app.getResourceManager().getDefaultAmenitySearchSettings();
+		return amenitySearch.searchDetailedAmenity(new AmenitySearcher.Request(amenity), settings);
+	}
+
+	@Nullable
+	private static NameStringMatcher createGpxNameMatcher(@NonNull SearchPhrase phrase) {
+		String text = phrase.getFullSearchPhrase();
+		if (text.length() <= 1 && phrase.isNoSelectedType()) {
+			return null;
+		}
+		return new NameStringMatcher(text.trim(), StringMatcherMode.CHECK_CONTAINS);
+	}
+
 	public static class SearchWptAPI extends SearchBaseAPI {
 
 		private final OsmandApplication app;
@@ -226,9 +283,17 @@ public class QuickSearchHelper implements ResourceListener {
 				return false;
 			}
 
+			NameStringMatcher nameMatcher = createGpxNameMatcher(phrase);
+			int count = 0;
 			List<SelectedGpxFile> list = app.getSelectedGpxHelper().getSelectedGPXFiles();
 			for (SelectedGpxFile selectedGpx : list) {
 				for (WptPt point : selectedGpx.getGpxFile().getPointsList()) {
+					if (count >= SEARCH_GPX_MAX_RESULTS_PER_TYPE || resultMatcher.isCancelled()) {
+						return true;
+					}
+					if (nameMatcher != null && !nameMatcher.matches(point.getName())) {
+						continue;
+					}
 					SearchResult sr = new SearchResult(phrase);
 					sr.localeName = point.getName();
 					sr.object = point;
@@ -238,15 +303,8 @@ public class QuickSearchHelper implements ResourceListener {
 					//sr.localeRelatedObjectName = app.getRegions().getCountryName(sr.location);
 					sr.relatedObject = selectedGpx.getGpxFile();
 					sr.preferredZoom = SearchCoreFactory.PREFERRED_WPT_ZOOM;
-					if (phrase.getFullSearchPhrase().length() <= 1 && phrase.isNoSelectedType()) {
-						resultMatcher.publish(sr);
-					} else {
-						NameStringMatcher matcher = new NameStringMatcher(phrase.getFullSearchPhrase().trim(),
-								StringMatcherMode.CHECK_CONTAINS);
-						if (matcher.matches(sr.localeName)) {
-							resultMatcher.publish(sr);
-						}
-					}
+					resultMatcher.publish(sr);
+					count++;
 				}
 			}
 			return true;
@@ -347,18 +405,19 @@ public class QuickSearchHelper implements ResourceListener {
 				sr.objectType = ObjectType.FAVORITE;
 				sr.location = new LatLon(point.getLatitude(), point.getLongitude());
 				sr.preferredZoom = SearchCoreFactory.PREFERRED_FAVORITE_ZOOM;
-				if (phrase.isLastWord(ObjectType.FAVORITE_GROUP)) {
+				boolean groupSelected = phrase.isLastWord(ObjectType.FAVORITE_GROUP);
+				if (groupSelected) {
 					FavoriteGroup group = (FavoriteGroup) phrase.getLastSelectedWord().getResult().object;
 					if (group != null && !point.getCategory().equals(group.getName())) {
 						continue;
 					}
 				}
-				if (phrase.getFullSearchPhrase().length() <= 1
-						&& (phrase.isNoSelectedType() || phrase.isLastWord(ObjectType.FAVORITE_GROUP))) {
+				// the selected group is part of the full phrase: only the text after it filters the points
+				String query = groupSelected ? phrase.getUnknownSearchPhrase().trim() : phrase.getFullSearchPhrase();
+				if (query.length() <= 1 && (phrase.isNoSelectedType() || groupSelected)) {
 					resultMatcher.publish(sr);
 				} else {
-					NameStringMatcher matcher = new NameStringMatcher(phrase.getFullSearchPhrase().trim(),
-							StringMatcherMode.CHECK_CONTAINS);
+					NameStringMatcher matcher = new NameStringMatcher(query.trim(), StringMatcherMode.CHECK_CONTAINS);
 					if (matcher.matches(sr.localeName)) {
 						resultMatcher.publish(sr);
 					}
@@ -595,7 +654,10 @@ public class QuickSearchHelper implements ResourceListener {
 					result.object = postcode;
 					return true;
 				case STREET:
-					City streetCity = createRelatedCity(entry, location);
+					String streetCityName = entry.getRelatedObjectName();
+					City streetCity = Algorithms.isEmpty(streetCityName)
+							? createRelatedCity(entry, location)
+							: createHistoryCity(CityType.CITY, streetCityName, location, null);
 					result.object = createHistoryStreet(streetCity, displayName, location, entry.getOsmId());
 					result.relatedObject = streetCity;
 					if (Algorithms.isEmpty(result.localeRelatedObjectName)) {
@@ -672,6 +734,12 @@ public class QuickSearchHelper implements ResourceListener {
 			}
 			if (Algorithms.isEmpty(streetName)) {
 				streetName = "";
+			}
+			// the stored type name of a building is "<street>, <city>"
+			String cityName = city.getName();
+			String streetPrefix = streetName + ", ";
+			if (!Algorithms.isEmpty(streetName) && cityName.startsWith(streetPrefix)) {
+				city = createHistoryCity(CityType.CITY, cityName.substring(streetPrefix.length()), location, null);
 			}
 			return createHistoryStreet(city, streetName, location, null);
 		}
@@ -782,27 +850,45 @@ public class QuickSearchHelper implements ResourceListener {
 
 		@Override
 		public boolean search(SearchPhrase phrase, SearchResultMatcher resultMatcher) throws IOException {
-			File tracksDir = app.getAppPath(IndexConstants.GPX_INDEX_DIR);
-			List<GPXInfo> gpxInfoList = new ArrayList<>();
-			GpxUiHelper.readGpxDirectory(tracksDir, gpxInfoList, "", false);
-			for (GPXInfo gpxInfo : gpxInfoList) {
+			int limit = Math.min(SEARCH_GPX_MAX_RESULTS_PER_TYPE,
+					SEARCH_GPX_MAX_RESULTS - countResults(resultMatcher, ObjectType.WPT));
+			boolean matchAll = phrase.getFullSearchPhrase().length() <= 1 && phrase.isNoSelectedType();
+			String query = normalizeGpxName(phrase.getFullSearchPhrase().trim());
+			int count = 0;
+			for (GpxDataItem item : app.getGpxDbHelper().getItems()) {
+				if (count >= limit || resultMatcher.isCancelled()) {
+					break;
+				}
+				String fileName = GpxUiHelper.getGpxFileRelativePath(app, item.getFile().absolutePath());
+				if (!matchAll && !normalizeGpxName(fileName).contains(query)) {
+					continue;
+				}
 				SearchResult searchResult = new SearchResult(phrase);
 				searchResult.objectType = ObjectType.GPX_TRACK;
-				searchResult.localeName = GpxUiHelper.getGpxFileRelativePath(app, gpxInfo.getFileName());
-				searchResult.relatedObject = gpxInfo;
+				searchResult.localeName = fileName;
+				searchResult.relatedObject = new GPXInfo(fileName, SharedUtil.jFile(item.getFile()));
 				searchResult.priority = SEARCH_TRACK_OBJECT_PRIORITY;
 				searchResult.preferredZoom = SearchCoreFactory.PREFERRED_GPX_FILE_ZOOM;
-				if (phrase.getFullSearchPhrase().length() <= 1 && phrase.isNoSelectedType()) {
-					resultMatcher.publish(searchResult);
-				} else {
-					NameStringMatcher matcher = new NameStringMatcher(phrase.getFullSearchPhrase().trim(),
-							StringMatcherMode.CHECK_CONTAINS);
-					if (matcher.matches(searchResult.localeName)) {
-						resultMatcher.publish(searchResult);
-					}
-				}
+				resultMatcher.publish(searchResult);
+				count++;
 			}
 			return true;
+		}
+
+		// A collator match costs ~0.5 ms per name: seconds for a few thousand tracks on every keystroke
+		@NonNull
+		private static String normalizeGpxName(@NonNull String name) {
+			return SearchAlgorithms.alignChars(name.toLowerCase(Locale.getDefault()));
+		}
+
+		private static int countResults(@NonNull SearchResultMatcher resultMatcher, @NonNull ObjectType type) {
+			int count = 0;
+			for (SearchResult result : resultMatcher.getRequestResults()) {
+				if (result.objectType == type) {
+					count++;
+				}
+			}
+			return count;
 		}
 
 		@Override

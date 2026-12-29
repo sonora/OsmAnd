@@ -1,7 +1,7 @@
 package net.osmand.plus.plugins.srtm.building;
 
 import static net.osmand.plus.dashboard.DashboardType.BUILDINGS_3D;
-import static net.osmand.plus.plugins.srtm.SRTMPlugin.BUILDINGS_3D_ALPHA_DEF_VALUE;
+import static net.osmand.plus.settings.backend.OsmandSettings.BUILDINGS_3D_ALPHA_DEF_VALUE;
 
 import android.os.Bundle;
 import android.view.View;
@@ -36,9 +36,10 @@ public class Buildings3DVisibilityFragment extends ConfigureMapOptionFragment {
 
 		controller = Buildings3DVisibilityController.getExistedInstance(app);
 		if (controller == null) {
-			dismiss();
+			closeWithoutController(savedInstanceState);
 			return;
 		}
+		saveOriginalValues(savedInstanceState, controller.getPreviewPreferences());
 
 		MapActivity activity = requireMapActivity();
 		activity.getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -124,5 +125,10 @@ public class Buildings3DVisibilityFragment extends ConfigureMapOptionFragment {
 			return true;
 		}
 		return false;
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "buildings_3d_visibility";
 	}
 }

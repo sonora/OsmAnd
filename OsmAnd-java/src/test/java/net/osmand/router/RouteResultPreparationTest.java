@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.TreeSet;
 
 import org.apache.commons.logging.Log;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -46,6 +47,8 @@ public class RouteResultPreparationTest {
     private final TestEntry te;
     private static RoutePlannerFrontEnd fe;
     private static RoutingContext ctx;
+    private NativeLibrary nativeLibrary;
+    private String nativeMapFile;
     
 
     protected Log log = PlatformUtil.getLog(RouteResultPreparationTest.class);
@@ -56,6 +59,15 @@ public class RouteResultPreparationTest {
     
     boolean isNative() {
         return false;
+    }
+
+    @After
+    public void closeNativeMapFile() {
+        // native keeps opened files for the whole JVM, and routing of later tests would read roads from them
+        if (nativeMapFile != null) {
+            nativeLibrary.closeMapFile(nativeMapFile);
+            nativeMapFile = null;
+        }
     }
     
     @BeforeClass
@@ -84,7 +96,6 @@ public class RouteResultPreparationTest {
 
     @Test
     public void testLanes() throws Exception {
-        NativeLibrary nativeLibrary = null;
         boolean useNative = isNative() && getNativeLibPath() != null && !te.isIgnoreNative();
         if (useNative) {
             boolean old = NativeLibrary.loadOldLib(getNativeLibPath());
@@ -95,18 +106,21 @@ public class RouteResultPreparationTest {
             }
         }
         
-        String fileName = "src/test/resources/Turn_lanes_test.obf";
+        Map<String, String> params = te.getParams();
+        if (params == null) {
+            params = new HashMap<>();
+        }
+        // a case can bring its own small map instead of growing the shared one
+        String fileName = params.containsKey("map") ? "src/test/resources/turn_lanes/" + params.get("map")
+                : "src/test/resources/Turn_lanes_test.obf";
         File fl = new File(fileName);
     
         RandomAccessFile raf = new RandomAccessFile(fl, "r");
         fe = new RoutePlannerFrontEnd();
         RoutingConfiguration.Builder builder = RoutingConfiguration.getDefault();
         if (useNative) {
-            Objects.requireNonNull(nativeLibrary).initMapFile(fl.getAbsolutePath(), true);
-        }
-        Map<String, String> params = te.getParams();
-        if (params == null) {
-            params = new HashMap<>();
+            nativeMapFile = fl.getAbsolutePath();
+            Objects.requireNonNull(nativeLibrary).initMapFile(nativeMapFile, true);
         }
         params.put("car", "true");
         RoutingMemoryLimits memoryLimit = new RoutingMemoryLimits(
@@ -130,6 +144,7 @@ public class RouteResultPreparationTest {
         Set<String> reachedSegmentsWithStartPoint = new TreeSet<>();
         Map<Long, RouteSegmentResult> reachedSegments = new HashMap<>();
         Set<Long> checkedSegments = new TreeSet<>();
+        Set<String> checkedStreetNames = new TreeSet<>();
         Assert.assertNotNull(routeSegments);
         int prevSegment = -1;
         for (int i = 0; i <= routeSegments.size(); i++) {
@@ -166,7 +181,16 @@ public class RouteResultPreparationTest {
                         }
                     }
                     
-                    System.out.println("segmentId: " + segmentId + " description: " + name);
+                    if (te.getExpectedStreetNames() != null
+                            && te.getExpectedStreetNames().containsKey(String.valueOf(segmentId))) {
+                        String streetName = segment.getStreetName("", false, routeSegments, prevSegment);
+                        Assert.assertEquals("Street name of turn at segment " + segmentId,
+                                te.getExpectedStreetNames().get(String.valueOf(segmentId)), streetName);
+                        checkedStreetNames.add(String.valueOf(segmentId));
+                    }
+
+                    System.out.println("segmentId: " + segmentId + " description: " + name
+                            + " street: " + segment.getStreetName("", false, routeSegments, prevSegment));
                 }
                 prevSegment = i;
                 if (i < routeSegments.size()) {
@@ -194,6 +218,11 @@ public class RouteResultPreparationTest {
                 if (!Algorithms.isEmpty(expectedResult)) {
                     Assert.assertEquals("Segment " + id, expectedResult, "NULL");
                 }
+            }
+        }
+        if (te.getExpectedStreetNames() != null) {
+            for (String id : te.getExpectedStreetNames().keySet()) {
+                Assert.assertTrue("Segment " + id + " has no turn in " + checkedSegments, checkedStreetNames.contains(id));
             }
         }
         if (te.getExpectedExits() != null) {

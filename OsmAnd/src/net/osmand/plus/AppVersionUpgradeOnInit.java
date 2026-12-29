@@ -53,6 +53,8 @@ import net.osmand.plus.gallery.attached.helpers.AttachedMediaDataHelper;
 import net.osmand.plus.mapmarkers.MarkersDb39HelperLegacy;
 import net.osmand.plus.myplaces.favorites.FavouritesHelper;
 import net.osmand.plus.plugins.PluginsHelper;
+import net.osmand.plus.plugins.externalsensors.ExternalSensorsPlugin;
+import net.osmand.plus.plugins.aistracker.AisTrackerPlugin;
 import net.osmand.plus.plugins.audionotes.AudioVideoNotesPlugin;
 import net.osmand.plus.plugins.srtm.TerrainMode;
 import net.osmand.plus.profiles.LocationIcon;
@@ -66,7 +68,7 @@ import net.osmand.plus.settings.backend.WidgetsAvailabilityHelper;
 import net.osmand.plus.settings.backend.backup.SettingsHelper;
 import net.osmand.plus.settings.backend.backup.exporttype.ExportType;
 import net.osmand.plus.settings.backend.preferences.*;
-import net.osmand.plus.settings.coordinates.CoordinateFormatIds;
+import net.osmand.plus.settings.coordinates.BuiltInCoordinateFormat;
 import net.osmand.plus.settings.coordinates.CoordinateFormatSettingsStorage;
 import net.osmand.plus.settings.enums.CompassMode;
 import net.osmand.plus.settings.enums.GridFormat;
@@ -75,12 +77,15 @@ import net.osmand.plus.settings.enums.PanelBackgroundMode;
 import net.osmand.plus.settings.enums.ScreenLayoutMode;
 import net.osmand.plus.settings.enums.WidgetSize;
 import net.osmand.plus.views.layers.RadiusRulerControlLayer.RadiusRulerMode;
+import net.osmand.plus.views.mapwidgets.MapWidgetInfo;
 import net.osmand.plus.views.mapwidgets.WidgetGroup;
 import net.osmand.plus.views.mapwidgets.WidgetType;
 import net.osmand.plus.views.mapwidgets.WidgetsIdsMapper;
 import net.osmand.plus.views.mapwidgets.WidgetsPanel;
 import net.osmand.plus.views.mapwidgets.configure.appearance.PanelAppearanceSettings;
 import net.osmand.plus.views.mapwidgets.configure.buttons.QuickActionButtonState;
+import net.osmand.plus.views.mapwidgets.widgetstates.RouteInfoWidgetState;
+import net.osmand.shared.settings.coordinates.CoordinateFormatIds;
 import net.osmand.util.Algorithms;
 
 import org.json.JSONException;
@@ -175,8 +180,20 @@ public class AppVersionUpgradeOnInit {
 	public static final int VERSION_5_3_05 = 5305;
 	public static final int VERSION_5_3_06 = 5306;
 	public static final int VERSION_5_4_01 = 5401;
+	// 5402 - 5.4-02 (Migrate the AIS CPA warning time to the CPA master switch)
+	public static final int VERSION_5_4_02 = 5402;
+	// 5403 - 5.4-03 (Keep the AIS connection of existing users on the default values set up)
+	public static final int VERSION_5_4_03 = 5403;
+	// 5500 - 5.5-00 (Ask once to update the maps older than the new search, see OutdatedMapsWarning)
+	public static final int VERSION_5_5_00 = 5500;
+	// 5501 - 5.5-01 (Keep a None chosen for external sensor track recording, see ExternalSensorsPlugin)
+	public static final int VERSION_5_5_01 = 5501;
+	// 5600 - 5.6-00 (Keep the Medium height of a Route info turned on before Small became its default in Browse map)
+	public static final int VERSION_5_6_00 = 5600;
+	// 5601 - 5.6-01 (Do not add the default Route info in Browse map where the user already has a Route info)
+	public static final int VERSION_5_6_01 = 5601;
 
-	public static final int LAST_APP_VERSION = VERSION_5_4_01;
+	public static final int LAST_APP_VERSION = VERSION_5_6_01;
 
 	private static final String VERSION_INSTALLED = "VERSION_INSTALLED";
 
@@ -353,6 +370,21 @@ public class AppVersionUpgradeOnInit {
 					app.getAppInitializer().addOnStartListener(
 							init -> migrateTransparentWidgetsToPanelsAppearance()
 					);
+				}
+				if (prevAppVersion < VERSION_5_4_02) {
+					migrateAisCpaWarningTimeToSwitch(settings);
+				}
+				if (prevAppVersion < VERSION_5_4_03) {
+					migrateAisDefaultConnectionToSetUp(settings);
+				}
+				if (prevAppVersion < VERSION_5_5_01) {
+					app.getAppInitializer().addOnFinishListener(init -> migrateUnsetSensorTrackSources());
+				}
+				if (prevAppVersion < VERSION_5_6_00) {
+					keepRouteInfoHeightTurnedOnByUser();
+				}
+				if (prevAppVersion < VERSION_5_6_01) {
+					hideDefaultRouteInfoNextToCopy();
 				}
 				startPrefs.edit().putInt(VERSION_INSTALLED_NUMBER, lastVersion).commit();
 				startPrefs.edit().putString(VERSION_INSTALLED, Version.getFullVersion(app)).commit();
@@ -894,7 +926,7 @@ public class AppVersionUpgradeOnInit {
 		CommonPreference<String> oldPreference = new StringPreference(settings, "custom_external_input_devices", "").makeGlobal();
 		String oldPreferenceValue = oldPreference.get();
 		for (ApplicationMode appMode : ApplicationMode.allPossibleValues()) {
-			settings.CUSTOM_EXTERNAL_INPUT_DEVICES.setModeValue(appMode, oldPreferenceValue);
+			settings.LEGACY_CUSTOM_EXTERNAL_INPUT_DEVICES.setModeValue(appMode, oldPreferenceValue);
 		}
 	}
 
@@ -1109,6 +1141,143 @@ public class AppVersionUpgradeOnInit {
 		}
 	}
 
+	/**
+	 * The Vessel tracker (AIS) plugin used to express "collision warning off" as a zero warning
+	 * time. It has a master switch now, so a positive warning time the user had set means the
+	 * switch is on, and a zero goes back to the default so the new screen shows a valid value.
+	 * The preferences are registered with the defaults of the plugin: this runs before the plugin
+	 * is created, and the plugin gets these very instances back from the settings.
+	 * <p>
+	 * The default safe distance moved from 1 nm to 0.02 nm with the redesign. The stored distance
+	 * is not touched here, so a user who had the warning on with the default distance follows the
+	 * new default.
+	 */
+	private void migrateAisCpaWarningTimeToSwitch(@NonNull OsmandSettings settings) {
+		CommonPreference<Integer> warningTime = settings.registerIntPreference(
+				AisTrackerPlugin.AIS_CPA_WARNING_TIME_ID, AisTrackerPlugin.AIS_CPA_DEFAULT_WARNING_TIME).makeProfile();
+		CommonPreference<Boolean> cpaEnabled = settings.registerBooleanPreference(
+				AisTrackerPlugin.AIS_CPA_ENABLED_ID, false).makeProfile();
+		for (ApplicationMode mode : ApplicationMode.allPossibleValues()) {
+			if (warningTime.isSetForMode(mode)) {
+				if (warningTime.getModeValue(mode) > 0) {
+					cpaEnabled.setModeValue(mode, true);
+				} else {
+					warningTime.resetModeToDefault(mode);
+				}
+			}
+		}
+	}
+
+	/**
+	 * The Vessel tracker (AIS) plugin counts a connection as set up once one of its connection
+	 * preferences is stored. Before the redesign the plugin listened on the default UDP port
+	 * without storing anything, so a user who had the plugin on with those defaults would lose
+	 * the connection after the upgrade. The protocol is stored for them, which keeps it set up.
+	 * <p>
+	 * TCP with the old default host (192.168.200.16) is not carried over: that default pointed at
+	 * a LAN address of somebody else, so such a user sets the host up once.
+	 */
+	private void migrateUnsetSensorTrackSources() {
+		ExternalSensorsPlugin plugin = PluginsHelper.getPlugin(ExternalSensorsPlugin.class);
+		if (plugin != null) {
+			plugin.migrateUnsetTrackSources();
+		}
+	}
+
+	/* Small became the default height of Route info in Browse map and in the profiles derived from it.
+	 * Route info was hidden there by default before, so where it is turned on, the user turned it on:
+	 * keep the Medium the user sees, unless the user chose a height. */
+	private void keepRouteInfoHeightTurnedOnByUser() {
+		for (ApplicationMode mode : ApplicationMode.allPossibleValues()) {
+			for (String widgetId : getRouteInfoIdsTurnedOn(mode)) {
+				String customId = ROUTE_INFO.id.equals(widgetId) ? null : widgetId;
+				CommonPreference<WidgetSize> sizePref = new RouteInfoWidgetState(app, customId).getWidgetSizePref();
+				if (!sizePref.isSetForMode(mode) && sizePref.getProfileDefaultValue(mode) != WidgetSize.MEDIUM) {
+					sizePref.setModeValue(mode, WidgetSize.MEDIUM);
+				}
+			}
+		}
+	}
+
+	@NonNull
+	private Set<String> getRouteInfoIdsTurnedOn(@NonNull ApplicationMode mode) {
+		Set<String> widgetIds = new HashSet<>();
+		ScreenLayoutMode[] layoutModes = {null, ScreenLayoutMode.PORTRAIT, ScreenLayoutMode.LANDSCAPE};
+		for (ScreenLayoutMode layoutMode : layoutModes) {
+			for (String visibility : MapWidgetInfo.getWidgetsVisibility(app, mode, layoutMode)) {
+				String widgetId = visibility.startsWith(COLLAPSED_PREFIX)
+						? visibility.substring(COLLAPSED_PREFIX.length()) : visibility;
+				if (ROUTE_INFO.id.equals(WidgetType.getDefaultWidgetId(widgetId))) {
+					widgetIds.add(widgetId);
+				}
+			}
+		}
+		return widgetIds;
+	}
+
+	/* The default Route info became visible by default in Browse map and in the profiles derived from it.
+	 * Before that, a user who wanted it there added it, and "Add widget" always adds a copy:
+	 * keep the default one hidden next to such a copy, or the user gets a second Route info. */
+	private void hideDefaultRouteInfoNextToCopy() {
+		OsmandSettings settings = app.getSettings();
+		String routeInfoId = ROUTE_INFO.id;
+		ScreenLayoutMode[] layoutModes = {null, ScreenLayoutMode.PORTRAIT, ScreenLayoutMode.LANDSCAPE};
+		for (ApplicationMode mode : ApplicationMode.allPossibleValues()) {
+			if (mode != ApplicationMode.DEFAULT && mode.getParent() != ApplicationMode.DEFAULT) {
+				continue;
+			}
+			for (ScreenLayoutMode layoutMode : layoutModes) {
+				List<String> widgetsVisibility = new ArrayList<>(MapWidgetInfo.getWidgetsVisibility(app, mode, layoutMode));
+				boolean visibilityDefined = widgetsVisibility.contains(routeInfoId)
+						|| widgetsVisibility.contains(COLLAPSED_PREFIX + routeInfoId)
+						|| widgetsVisibility.contains(HIDE_PREFIX + routeInfoId);
+				if (!visibilityDefined && isRouteInfoCopyTurnedOn(mode, layoutMode, widgetsVisibility)) {
+					widgetsVisibility.add(HIDE_PREFIX + routeInfoId);
+					StringBuilder newVisibilityString = new StringBuilder();
+					for (String visibility : widgetsVisibility) {
+						newVisibilityString.append(visibility).append(SETTINGS_SEPARATOR);
+					}
+					settings.getMapInfoControls(layoutMode).setModeValue(mode, newVisibilityString.toString());
+				}
+			}
+		}
+	}
+
+	private boolean isRouteInfoCopyTurnedOn(@NonNull ApplicationMode mode, @Nullable ScreenLayoutMode layoutMode,
+	                                        @NonNull List<String> widgetsVisibility) {
+		List<String> customWidgetIds = app.getSettings().getCustomWidgetsKeys(layoutMode).getStringsListForProfile(mode);
+		if (customWidgetIds != null) {
+			for (String widgetId : customWidgetIds) {
+				if (!ROUTE_INFO.id.equals(widgetId) && ROUTE_INFO.id.equals(WidgetType.getDefaultWidgetId(widgetId))
+						&& MapWidgetInfo.isEnabledForAppMode(app, widgetId, mode, widgetsVisibility)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private void migrateAisDefaultConnectionToSetUp(@NonNull OsmandSettings settings) {
+		if (!settings.getEnabledPlugins().contains(AisTrackerPlugin.AISTRACKER_ID)) {
+			return;
+		}
+		/* registered with the default of the plugin: this runs before the plugin is created,
+		 * and the plugin gets this very instance back from the settings */
+		CommonPreference<Integer> protocol = settings.registerIntPreference(
+				AisTrackerPlugin.AIS_NMEA_PROTOCOL_ID, AisTrackerPlugin.AIS_NMEA_PROTOCOL_UDP).makeProfile();
+		String[] connectionIds = {AisTrackerPlugin.AIS_NMEA_PROTOCOL_ID, AisTrackerPlugin.AIS_NMEA_IP_ADDRESS_ID,
+				AisTrackerPlugin.AIS_NMEA_TCP_PORT_ID, AisTrackerPlugin.AIS_NMEA_UDP_PORT_ID};
+		for (ApplicationMode mode : ApplicationMode.allPossibleValues()) {
+			boolean stored = false;
+			for (String id : connectionIds) {
+				stored |= settings.isSet(mode, id);
+			}
+			if (!stored) {
+				protocol.setModeValue(mode, AisTrackerPlugin.AIS_NMEA_PROTOCOL_UDP);
+			}
+		}
+	}
+
 	private void migrateWidgetPanelsPages() {
 		OsmandSettings settings = app.getSettings();
 		for (WidgetsPanel panel : WidgetsPanel.values()) {
@@ -1217,7 +1386,7 @@ public class AppVersionUpgradeOnInit {
 	@NonNull
 	public static List<String> getLegacyCoordinateFormatPreferredIds(int legacyFormat) {
 		LinkedHashSet<String> ids = new LinkedHashSet<>();
-		String primaryId = CoordinateFormatIds.fromOldFormat(legacyFormat);
+		String primaryId = BuiltInCoordinateFormat.fromOldFormat(legacyFormat);
 		if (primaryId != null) {
 			ids.add(primaryId);
 		}

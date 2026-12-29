@@ -374,6 +374,12 @@ public class BillingManager implements PurchasesUpdatedListener {
 			mBillingClient.queryPurchasesAsync(purchasesParams, (billingResult, purchaseList) -> {
 				LOG.info("Querying purchases elapsed time: " + (System.currentTimeMillis() - time) + "ms");
 
+				// Have we been disposed of in the meantime? If so, quit.
+				if (mBillingClient == null) {
+					LOG.warn("Billing client was disposed while querying purchases - quitting");
+					return;
+				}
+
 				// If there are subscriptions supported, we add subscription rows as well
 				if (areSubscriptionsSupported()) {
 					querySubscriptionPurchases(billingResult, purchaseList, time, queryPurchasesListener);
@@ -407,7 +413,9 @@ public class BillingManager implements PurchasesUpdatedListener {
 				} else {
 					LOG.error("Got an error response trying to query subscription purchases");
 				}
-				onQueryPurchasesFinished(billingResult, purchaseList);
+				// A failure of either query is a failure of the whole purchases query
+				onQueryPurchasesFinished(billingResult.getResponseCode() == BillingResponseCode.OK
+						? result : billingResult, purchaseList);
 				if (queryPurchasesListener != null) {
 					queryPurchasesListener.onQueryPurchasesFinished();
 				}

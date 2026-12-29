@@ -16,6 +16,8 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.DisplayManager.DisplayListener;
 import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationManager;
@@ -28,6 +30,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
+import android.view.Display;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -35,10 +38,10 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.core.app.ActivityCompat;
 
 import net.osmand.GeoidAltitudeCorrection;
+import net.osmand.MovementDetector;
 import net.osmand.PlatformUtil;
 import net.osmand.ResultMatcher;
 import net.osmand.StateChangedListener;
-import net.osmand.binary.GeocodingUtilities.GeocodingResult;
 import net.osmand.binary.RouteDataObject;
 import net.osmand.data.LatLon;
 import net.osmand.plus.auto.NavigationSession;
@@ -143,12 +146,28 @@ public class OsmAndLocationProvider implements SensorEventListener {
 
 	// Current screen orientation
 	private int currentScreenOrientation;
+	// A 180° rotation (e.g. portrait -> reverse portrait) is not a configuration change
+	private final DisplayListener displayListener = new DisplayListener() {
+		@Override
+		public void onDisplayAdded(int displayId) {
+		}
+
+		@Override
+		public void onDisplayRemoved(int displayId) {
+		}
+
+		@Override
+		public void onDisplayChanged(int displayId) {
+			updateScreenOrientation();
+		}
+	};
 
 	private final OsmandApplication app;
 
 	private final NavigationInfo navigationInfo;
 	private final CurrentPositionHelper currentPositionHelper;
 	private final OsmAndLocationSimulation locationSimulation;
+	private final MovementDetector movementDetector = new MovementDetector();
 	private LocationServiceHelper locationServiceHelper;
 
 	private net.osmand.Location location;
@@ -261,6 +280,13 @@ public class OsmAndLocationProvider implements SensorEventListener {
 		currentScreenOrientation = orientation;
 	}
 
+	private void updateScreenOrientation() {
+		Display display = AndroidUtils.getDisplay(app);
+		if (display != null) {
+			updateScreenOrientation(display.getRotation());
+		}
+	}
+
 	public void addLocationListener(@NonNull OsmAndLocationListener listener) {
 		if (!locationListeners.contains(listener)) {
 			locationListeners = CollectionUtils.addToList(locationListeners, listener);
@@ -318,6 +344,7 @@ public class OsmAndLocationProvider implements SensorEventListener {
 		if (sensorRegistered && !register) {
 			Log.d(PlatformUtil.TAG, "Disable sensor");
 			((SensorManager) app.getSystemService(Context.SENSOR_SERVICE)).unregisterListener(this);
+			((DisplayManager) app.getSystemService(Context.DISPLAY_SERVICE)).unregisterDisplayListener(displayListener);
 			sensorRegistered = false;
 			heading = null;
 		} else if (!sensorRegistered && register) {
@@ -342,6 +369,8 @@ public class OsmAndLocationProvider implements SensorEventListener {
 					}
 				}
 			}
+			updateScreenOrientation();
+			((DisplayManager) app.getSystemService(Context.DISPLAY_SERVICE)).registerDisplayListener(displayListener, mainHandler);
 			sensorRegistered = true;
 		}
 	}
@@ -574,6 +603,12 @@ public class OsmAndLocationProvider implements SensorEventListener {
 			if (l.hasVerticalAccuracy()) {
 				r.setVerticalAccuracy(l.getVerticalAccuracyMeters());
 			}
+			if (l.hasSpeedAccuracy()) {
+				r.setSpeedAccuracy(l.getSpeedAccuracyMetersPerSecond());
+			}
+			if (l.hasBearingAccuracy()) {
+				r.setBearingAccuracy(l.getBearingAccuracyDegrees());
+			}
 		}
 		if (l.hasSpeed()) {
 			r.setSpeed(l.getSpeed());
@@ -693,6 +728,7 @@ public class OsmAndLocationProvider implements SensorEventListener {
 			return;
 		}
 		prevLocation = location;
+		movementDetector.update(location);
 		if (location != null) {
 			lastTimeLocationFixed = System.currentTimeMillis();
 			if (isPointAccurateForRouting(location) && !isTunnelLocationSimulated(location)) {
@@ -710,8 +746,11 @@ public class OsmAndLocationProvider implements SensorEventListener {
 		net.osmand.Location updatedLocation = setLocationForRouting(location, routingHelper);
 		app.getWaypointHelper().locationChanged(location);
 		NavigationSession carNavigationSession = app.getCarNavigationSession();
-		if (carNavigationSession != null && carNavigationSession.hasStarted()) {
+		boolean carScreenShown = carNavigationSession != null && carNavigationSession.hasStarted();
+		if (carScreenShown) {
 			carNavigationSession.updateLocation(location);
+		}
+		if (carScreenShown || app.hasCarClusterSession()) {
 			this.location = updatedLocation;
 			updateLocation(this.location);
 		}
@@ -730,6 +769,7 @@ public class OsmAndLocationProvider implements SensorEventListener {
 			gpsInfo.reset();
 		}
 		enhanceLocation(location);
+		movementDetector.update(location);
 
 		if (location != null) {
 			// use because there is a bug on some devices with location.getTime()
@@ -826,8 +866,8 @@ public class OsmAndLocationProvider implements SensorEventListener {
 		return currentPositionHelper.getRouteSegment(loc, appMode, cancelPreviousSearch, result);
 	}
 
-	public boolean getGeocodingResult(net.osmand.Location loc, ResultMatcher<GeocodingResult> result) {
-		return currentPositionHelper.getGeocodingResult(loc, result);
+	public boolean isMoving() {
+		return movementDetector.isMoving();
 	}
 
 	@Nullable

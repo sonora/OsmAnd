@@ -37,7 +37,7 @@ public class NativeCoreContext {
 	private static boolean init;
 
 	private static Map<ProviderType, ObfsCollection> obfsCollectionsByProviderType;
-	private static MapRendererContext mapRendererContext;
+	private static volatile MapRendererContext mapRendererContext;
 
 	public static boolean isInit() {
 		return init;
@@ -53,7 +53,7 @@ public class NativeCoreContext {
 				else
 					NativeCore.load(assets, "");
 			}
-			if (NativeCore.isLoaded() && (NativeCore.is64Bit() || app.getSettings().USE_OPENGL_RENDER.isSet())) {
+			if (NativeCore.isLoaded() && (NativeCore.is64Bit() || app.getSettings().hasOpenGlRendererChoice())) {
 				NativeCore.enablePerformanceLogs(app.getSettings().DEBUG_RENDERING_INFO.get());
 
 				File directory = app.getAppPath("");
@@ -114,7 +114,47 @@ public class NativeCoreContext {
 		if (mapRendererContext != null && mapRendererContext.getDensity() == density) {
 			return;
 		}
-		mapRendererContext = new MapRendererContext(app, density);
-		mapRendererContext.setupObfMap(new MapStylesCollection(), obfsCollectionsByProviderType);
+		MapRendererContext context = new MapRendererContext(app, density);
+		// Other threads, e.g. the app initialization, use the context as soon as they see it
+		context.setupObfMap(new MapStylesCollection(), obfsCollectionsByProviderType);
+		MapRendererContext previousContext = mapRendererContext;
+		mapRendererContext = context;
+		if (previousContext != null) {
+			previousContext.moveSecondaryContextsTo(context);
+		}
+	}
+
+	public static void updateContourLinesDirectory(@NonNull OsmandApplication app, boolean pluginActive) {
+		MapRendererContext mapRendererContext = NativeCoreContext.mapRendererContext;
+		ObfsCollection obfsCollection = init ? obfsCollectionsByProviderType.get(ProviderType.MAIN) : null;
+		if (mapRendererContext == null || obfsCollection == null) {
+			return;
+		}
+		boolean enabled = pluginActive || InAppPurchaseUtils.isContourLinesAvailable(app);
+		File srtmIndexDir = app.getAppPath(IndexConstants.SRTM_INDEX_DIR);
+		String srtmIndexPath = srtmIndexDir.getAbsolutePath();
+		if (enabled == obfsCollection.hasDirectory(srtmIndexPath)) {
+			return;
+		}
+		ObfsCollection contourLinesObfsCollection = obfsCollectionsByProviderType.get(ProviderType.CONTOUR_LINES);
+		if (enabled) {
+			if (!srtmIndexDir.exists()) {
+				srtmIndexDir.mkdir();
+			}
+			if (contourLinesObfsCollection == null) {
+				contourLinesObfsCollection = new ObfsCollection();
+				contourLinesObfsCollection.setIndexCacheFile(new File(app.getCacheDir(), CACHE_FILE_NAME).getAbsolutePath());
+				obfsCollectionsByProviderType.put(ProviderType.CONTOUR_LINES, contourLinesObfsCollection);
+			}
+			if (!contourLinesObfsCollection.hasDirectory(srtmIndexPath)) {
+				contourLinesObfsCollection.addDirectory(srtmIndexPath, false);
+			}
+			mapRendererContext.addDirectory(srtmIndexPath);
+		} else {
+			if (contourLinesObfsCollection != null) {
+				contourLinesObfsCollection.removeDirectory(srtmIndexPath);
+			}
+			mapRendererContext.removeDirectory(srtmIndexPath);
+		}
 	}
 }

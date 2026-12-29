@@ -1,7 +1,6 @@
 package net.osmand.plus.views.layers;
 
 import static net.osmand.core.android.MapRendererContext.SELECTED_POI_SECTION;
-import static net.osmand.core.android.MapRendererContext.POI_SYMBOL_SECTION;
 import static net.osmand.core.android.MapRendererContext.TOP_PLACES_POI_SECTION;
 import static net.osmand.data.PointDescription.POINT_TYPE_POI;
 import static net.osmand.osm.MapPoiTypes.ROUTE_ARTICLE;
@@ -56,6 +55,7 @@ import net.osmand.plus.render.TravelRendererHelper;
 import net.osmand.plus.render.TravelRendererHelper.OnFileVisibilityChangeListener;
 import net.osmand.plus.routing.IRouteInformationListener;
 import net.osmand.plus.routing.RoutingHelper;
+import net.osmand.plus.search.listitems.QuickSearchListItem;
 import net.osmand.plus.search.listitems.QuickSearchWikiItem;
 import net.osmand.plus.settings.enums.ThemeUsageContext;
 import net.osmand.plus.track.clickable.ClickableWayHelper;
@@ -76,6 +76,7 @@ import net.osmand.plus.widgets.WebViewEx;
 import net.osmand.plus.wikivoyage.data.TravelArticle;
 import net.osmand.plus.wikivoyage.data.TravelGpx;
 import net.osmand.plus.wikivoyage.data.TravelHelper;
+import net.osmand.search.core.SearchResult;
 import net.osmand.shared.util.ImageLoaderCallback;
 import net.osmand.shared.util.LoadingImage;
 import net.osmand.shared.util.NetworkImageLoader;
@@ -103,7 +104,6 @@ public class POIMapLayer extends OsmandMapLayer implements IContextMenuProvider,
 	private MapTextLayer mapTextLayer;
 
 	private POITileProvider poiTileProvider;
-	private MapMarkersCollection customObjectsCollection;
 	private float textScale = 1f;
 	private boolean nightMode;
 	private boolean textVisible;
@@ -210,6 +210,8 @@ public class POIMapLayer extends OsmandMapLayer implements IContextMenuProvider,
 					topPlacesFilter = null;
 					return new Pair<>(Collections.emptyList(), Collections.emptyList());
 				}
+				// combineStandardPoiFilters below changes the set, which another task may be iterating
+				poiUIFilters = new TreeSet<>(poiUIFilters);
 				int z = (int) Math.floor(zoom + Math.log(getMapDensity()) / Math.log(2));
 
 				List<Amenity> res = new ArrayList<>();
@@ -538,54 +540,6 @@ public class POIMapLayer extends OsmandMapLayer implements IContextMenuProvider,
 		mapRenderer.addSymbolsProvider(TOP_PLACES_POI_SECTION, mapMarkersCollection);
 	}
 
-	private void updateCustomObjectsCollection(@NonNull List<Amenity> amenities) {
-		MapRendererView mapRenderer = getMapRenderer();
-		if (mapRenderer == null) {
-			return;
-		}
-		clearCustomObjectsCollection();
-		customObjectsCollection = new MapMarkersCollection();
-		int markerId = 1;
-		for (Amenity amenity : amenities) {
-			LatLon location = amenity.getLocation();
-			if (location == null) {
-				continue;
-			}
-			PointI position = NativeUtilities.getPoint31FromLatLon(
-					location.getLatitude(), location.getLongitude());
-			String id = amenity.getGpxIcon();
-			if (id == null) {
-				id = RenderingIcons.getIconNameForAmenity(app, amenity);
-			}
-			Integer iconId = id != null ? RenderingIcons.getResId(id) : null;
-			PointImageDrawable pointImageDrawable = PointImageUtils.getOrCreate(
-					getContext(), getColor(amenity), true, iconId != null ? iconId : R.drawable.mx_special_marker);
-			pointImageDrawable.setAlpha(0.8f);
-			Bitmap bitmap = app.getPoiTypes().isOtherCategory(amenity.getType())
-					? pointImageDrawable.getSmallMergedBitmap(getTextScale())
-					: pointImageDrawable.getBigMergedBitmap(getTextScale(), false);
-
-			MapMarkerBuilder mapMarkerBuilder = new MapMarkerBuilder();
-			mapMarkerBuilder.setIsAccuracyCircleSupported(false)
-					.setMarkerId(markerId++)
-					.setBaseOrder(getPointsOrder())
-					.setPinIcon(NativeUtilities.createSkImageFromBitmap(bitmap))
-					.setPosition(position)
-					.setPinIconVerticalAlignment(MapMarker.PinIconVerticalAlignment.CenterVertical)
-					.setPinIconHorisontalAlignment(MapMarker.PinIconHorisontalAlignment.CenterHorizontal)
-					.buildAndAddToCollection(customObjectsCollection);
-		}
-		mapRenderer.addSymbolsProvider(POI_SYMBOL_SECTION, customObjectsCollection);
-	}
-
-	private void clearCustomObjectsCollection() {
-		MapRendererView mapRenderer = getMapRenderer();
-		if (mapRenderer != null && customObjectsCollection != null) {
-			mapRenderer.removeSymbolsProvider(customObjectsCollection);
-		}
-		customObjectsCollection = null;
-	}
-
 	@Override
 	protected void updateResources() {
 		super.updateResources();
@@ -627,7 +581,8 @@ public class POIMapLayer extends OsmandMapLayer implements IContextMenuProvider,
 	public void collectAmenitiesFromPoint(@NonNull MapSelectionResult result) {
 		PointF point = result.getPoint();
 		RotatedTileBox tileBox = result.getTileBox();
-		List<Amenity> objects = data.getDisplayedResults();
+		List<Amenity> objects = customObjectsDelegate != null
+				? customObjectsDelegate.getMapObjects() : data.getDisplayedResults();
 
 		if (tileBox.getZoom() >= START_ZOOM && !Algorithms.isEmpty(objects)) {
 			MapRendererView mapRenderer = getMapRenderer();
@@ -789,44 +744,17 @@ public class POIMapLayer extends OsmandMapLayer implements IContextMenuProvider,
 		int zoom = tileBox.getZoom();
 		MapRendererView mapRenderer = getMapRenderer();
 		if (mapRenderer != null) {
+			boolean nightMode = settings != null && settings.isNightMode();
 			if (customObjectsDelegate != null) {
-				clearPoiTileProvider();
 				clearMapMarkersCollections();
 				cancelLoadingImages();
-				List<Amenity> customObjects = customObjectsDelegate.getMapObjects();
-				updateVisiblePlaces(customObjects, tileBox.getLatLonBounds());
-				if (customObjectsChanged || mapActivityInvalidated || customObjectsCollection == null) {
-					updateCustomObjectsCollection(customObjects);
-				}
+				updatePoiTileProvider(mapRenderer, dataChanged, nightMode);
+				updateVisiblePlaces(customObjectsDelegate.getMapObjects(), tileBox.getLatLonBounds());
 				mapActivityInvalidated = false;
 				return;
 			}
-			clearCustomObjectsCollection();
 			if (shouldDraw(zoom)) {
-				float textScale = app.getOsmandMap().getTextScale();
-				boolean textScaleChanged = this.textScale != textScale;
-				this.textScale = textScale;
-				boolean nightMode = settings != null && settings.isNightMode();
-				boolean nightModeChanged = this.nightMode != nightMode;
-				this.nightMode = nightMode;
-				boolean textVisible = isTextVisible();
-				boolean textVisibleChanged = this.textVisible != textVisible;
-				this.textVisible = textVisible;
-				boolean updated = false;
-				if (poiTileProvider == null || dataChanged || textScaleChanged || nightModeChanged
-						|| textVisibleChanged || mapActivityInvalidated) {
-					clearPoiTileProvider();
-					clearMapMarkersCollections();
-					if (!collectFilters().isEmpty() || customObjectsDelegate != null) {
-						float density = view.getDensity();
-						TextRasterizer.Style textStyle = MapTextLayer.getTextStyle(getContext(),
-								nightMode, textScale, density);
-						poiTileProvider = new POITileProvider(getContext(), data, getPointsOrder(), textVisible,
-								textStyle, textScale, density);
-						poiTileProvider.drawSymbols(mapRenderer);
-					}
-					updated = true;
-				}
+				boolean updated = updatePoiTileProvider(mapRenderer, dataChanged, nightMode);
 				boolean showTopPlacesPreviews = app.getSettings().WIKI_SHOW_IMAGE_PREVIEWS.get();
 				boolean showTopPlacesPreviewsChanged = this.showTopPlacesPreviews != showTopPlacesPreviews;
 				this.showTopPlacesPreviews = showTopPlacesPreviews;
@@ -911,8 +839,9 @@ public class POIMapLayer extends OsmandMapLayer implements IContextMenuProvider,
 							id = RenderingIcons.getIconNameForAmenity(app, o);
 						}
 						if (id != null) {
+							int iconId = RenderingIcons.getResIdOrDefault(getContext(), id, R.drawable.mx_special_marker);
 							PointImageDrawable pointImageDrawable = PointImageUtils.getOrCreate(
-									getContext(), getColor(o), true, RenderingIcons.getResId(id));
+									getContext(), getColor(o), true, iconId);
 							pointImageDrawable.setAlpha(0.8f);
 							pointImageDrawable.drawPoint(canvas, x, y, textScale, false);
 						}
@@ -924,6 +853,35 @@ public class POIMapLayer extends OsmandMapLayer implements IContextMenuProvider,
 		}
 		mapTextLayer.putData(this, fullObjects);
 		mapActivityInvalidated = false;
+	}
+
+	private boolean updatePoiTileProvider(@NonNull MapRendererView mapRenderer, boolean dataChanged,
+	                                      boolean nightMode) {
+		float textScale = app.getOsmandMap().getTextScale();
+		boolean textScaleChanged = this.textScale != textScale;
+		this.textScale = textScale;
+		boolean nightModeChanged = this.nightMode != nightMode;
+		this.nightMode = nightMode;
+		boolean textVisible = isTextVisible();
+		boolean textVisibleChanged = this.textVisible != textVisible;
+		this.textVisible = textVisible;
+		boolean customObjects = customObjectsDelegate != null;
+		boolean customObjectsModeChanged = poiTileProvider != null && poiTileProvider.isCustomObjects() != customObjects;
+		if (poiTileProvider != null && !dataChanged && !textScaleChanged && !nightModeChanged
+				&& !textVisibleChanged && !customObjectsModeChanged && !mapActivityInvalidated) {
+			return false;
+		}
+		clearPoiTileProvider();
+		clearMapMarkersCollections();
+		if (customObjects || !collectFilters().isEmpty()) {
+			float density = view.getDensity();
+			TextRasterizer.Style textStyle = MapTextLayer.getTextStyle(getContext(),
+					nightMode, textScale, density);
+			poiTileProvider = new POITileProvider(getContext(), data, getPointsOrder(), textVisible,
+					textStyle, textScale, density, customObjects);
+			poiTileProvider.drawSymbols(mapRenderer);
+		}
+		return true;
 	}
 
 	private void clearPoiTileProvider() {
@@ -949,7 +907,6 @@ public class POIMapLayer extends OsmandMapLayer implements IContextMenuProvider,
 	protected void cleanupResources() {
 		super.cleanupResources();
 		imageCircleBitmap = null;
-		clearCustomObjectsCollection();
 		clearSelectedTopPlaceCollection();
 		clearPoiTileProvider();
 	}
@@ -1055,8 +1012,20 @@ public class POIMapLayer extends OsmandMapLayer implements IContextMenuProvider,
 
 	@Override
 	public PointDescription getObjectName(Object o) {
+		SearchResult searchResult = getSearchResult(o);
+		if (searchResult != null) {
+			return QuickSearchListItem.getPointDescriptionObject(app, searchResult).first;
+		}
 		Amenity amenity = getAmenity(o);
 		return amenity != null ? new PointDescription(POINT_TYPE_POI, getAmenityName(amenity)) : null;
+	}
+
+	@Nullable
+	private SearchResult getSearchResult(@Nullable Object object) {
+		if (object instanceof SearchResultAmenity searchResultAmenity) {
+			return searchResultAmenity.getSearchResult();
+		}
+		return object instanceof SearchResult searchResult ? searchResult : null;
 	}
 
 	@Nullable
@@ -1105,12 +1074,20 @@ public class POIMapLayer extends OsmandMapLayer implements IContextMenuProvider,
 			return renderedObject.getLatLon();
 		} else if (object instanceof MapObject mapObject) {
 			return mapObject.getLocation();
+		} else if (object instanceof SearchResult searchResult) {
+			return searchResult.location != null ? searchResult.location
+					: searchResult.object instanceof MapObject mapObject ? mapObject.getLocation() : null;
 		}
 		return null;
 	}
 
 	@Override
 	public boolean showMenuAction(@Nullable Object object) {
+		SearchResult searchResult = getSearchResult(object);
+		if (searchResult != null) {
+			ContextMenuLayer contextMenuLayer = view.getLayerByClass(ContextMenuLayer.class);
+			return contextMenuLayer != null && contextMenuLayer.showContextMenu(searchResult);
+		}
 		Amenity amenity = getAmenity(object);
 		MapActivity activity = view.getMapActivity();
 		if (activity != null && amenity != null) {
@@ -1197,6 +1174,10 @@ public class POIMapLayer extends OsmandMapLayer implements IContextMenuProvider,
 	public void updateSelectedTopPlace(@Nullable Pair<BaseDetailsObject, Amenity> selectedPlace) {
 		MapRendererView mapRenderer = getMapRenderer();
 		if (mapRenderer == null) {
+			return;
+		}
+		if (selectedPlace == null && selectedTopPlace == null) {
+			// asked on every redraw while no place is selected: there is no marker to look for
 			return;
 		}
 		if (selectedTopPlaceCollection == null) {
@@ -1340,5 +1321,19 @@ public class POIMapLayer extends OsmandMapLayer implements IContextMenuProvider,
 	@Override
 	public long getPointOrder(Object object) {
 		return isTopPlace(object) ? getTopPlaceBaseOrder() : getPointsOrder();
+	}
+
+	public static class SearchResultAmenity extends Amenity {
+
+		private final SearchResult searchResult;
+
+		public SearchResultAmenity(@NonNull SearchResult searchResult) {
+			this.searchResult = searchResult;
+		}
+
+		@NonNull
+		public SearchResult getSearchResult() {
+			return searchResult;
+		}
 	}
 }

@@ -138,6 +138,7 @@ public class TurnType {
 	private int[] lanes;
 	private boolean possiblyLeftTurn;
 	private boolean possiblyRightTurn;
+	private boolean exitAngleUnknown;
 	private List<Float> otherTurnAngles;
 
 	public TurnType(int value, int exitOut, float turnAngle, boolean skipToSpeak, int[] lanes,
@@ -189,6 +190,14 @@ public class TurnType {
 
 	public void setTurnAngle(float turnAngle) {
 		this.turnAngle = turnAngle;
+	}
+
+	public boolean isExitAngleUnknown() {
+		return exitAngleUnknown;
+	}
+
+	public void setExitAngleUnknown(boolean exitAngleUnknown) {
+		this.exitAngleUnknown = exitAngleUnknown;
 	}
 
 	public int getValue() {
@@ -587,6 +596,9 @@ public class TurnType {
 			turn = TurnType.TSHL;
 		} else if (lane.equals("reverse")) {
 			turn = TurnType.TU;
+		} else if (lane.equals("reverse_right")) {
+			// not an OSM value: a U-turn to the right, left-side navigation
+			turn = TurnType.TRU;
 		} else {
 			// Unknown string
 			turn = TurnType.C;
@@ -621,5 +633,16 @@ public class TurnType {
 	
 	public void setOtherTurnAngles(List<Float> turnAngles) {
 		this.otherTurnAngles = turnAngles;
+	}
+
+	public static boolean hasActiveLane(int[] lanes) {
+		if (lanes != null) {
+			for (int lane : lanes) {
+				if (lane % 2 == 1) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 }

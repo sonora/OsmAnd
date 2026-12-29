@@ -29,7 +29,6 @@ import net.osmand.osm.AbstractPoiType;
 import net.osmand.osm.MapPoiTypes;
 import net.osmand.plus.OsmandApplication;
 import net.osmand.plus.R;
-import net.osmand.plus.Version;
 import net.osmand.plus.activities.MapActivity;
 import net.osmand.plus.chooseplan.OsmAndFeature;
 import net.osmand.plus.chooseplan.button.PurchasingUtils;
@@ -40,6 +39,7 @@ import net.osmand.plus.download.DownloadIndexesThread;
 import net.osmand.plus.download.DownloadResources;
 import net.osmand.plus.download.IndexItem;
 import net.osmand.plus.gallery.online.OnlinePhotosHolder;
+import net.osmand.plus.inapp.InAppPurchaseUtils;
 import net.osmand.shared.media.RemoteMediaFactory;
 import net.osmand.plus.plugins.OsmandPlugin;
 import net.osmand.plus.poi.PoiFiltersHelper;
@@ -52,6 +52,7 @@ import net.osmand.plus.settings.backend.ApplicationMode;
 import net.osmand.plus.settings.backend.OsmandSettings;
 import net.osmand.plus.settings.backend.preferences.CommonPreference;
 import net.osmand.plus.settings.backend.preferences.ListStringPreference;
+import net.osmand.plus.settings.fragments.SettingsScreenType;
 import net.osmand.plus.utils.AndroidUtils;
 import net.osmand.plus.views.OsmandMapTileView;
 import net.osmand.plus.views.layers.DownloadedRegionsLayer;
@@ -116,6 +117,11 @@ public class WikipediaPlugin extends OsmandPlugin {
 	}
 
 	@Override
+	public SettingsScreenType getSettingsScreenType() {
+		return SettingsScreenType.WIKIPEDIA_SETTINGS;
+	}
+
+	@Override
 	public CharSequence getDescription(boolean linksEnabled) {
 		return app.getString(R.string.purchases_feature_desc_wikipedia);
 	}
@@ -132,7 +138,7 @@ public class WikipediaPlugin extends OsmandPlugin {
 
 	@Override
 	public boolean isLocked() {
-		return !Version.isPaidVersion(app);
+		return !InAppPurchaseUtils.isPaidVersion(app);
 	}
 
 	@Override
@@ -430,9 +436,13 @@ public class WikipediaPlugin extends OsmandPlugin {
 	}
 
 	public String getLanguagesSummary() {
-		if (hasCustomSettings()) {
+		return getLanguagesSummary(app.getSettings().getApplicationMode());
+	}
+
+	public String getLanguagesSummary(@NonNull ApplicationMode mode) {
+		if (hasCustomSettings(mode)) {
 			List<String> translations = new ArrayList<>();
-			for (String locale : getLanguagesToShow()) {
+			for (String locale : getLanguagesToShow(mode)) {
 				translations.add(getWikiLanguageTranslation(locale));
 			}
 			return TextUtils.join(", ", translations);
@@ -505,7 +515,7 @@ public class WikipediaPlugin extends OsmandPlugin {
 	protected boolean searchFinished(QuickSearchDialogFragment searchFragment, SearchPhrase phrase,
 			boolean isResultEmpty) {
 		if (isResultEmpty && isSearchByWiki(phrase)) {
-			if (!Version.isPaidVersion(app)) {
+			if (!InAppPurchaseUtils.isPaidVersion(app)) {
 				searchFragment.addSearchListItem(new QuickSearchFreeBannerListItem(app));
 			} else {
 				DownloadIndexesThread downloadThread = app.getDownloadThread();

@@ -3,7 +3,9 @@ package net.osmand.plus.auto.screens
 import android.os.Bundle
 import androidx.car.app.CarContext
 import androidx.car.app.model.Action
+import androidx.car.app.model.Header
 import androidx.car.app.model.MessageTemplate
+import androidx.car.app.model.ParkedOnlyOnClickListener
 import androidx.car.app.model.Template
 import net.osmand.plus.OsmandApplication
 import net.osmand.plus.R
@@ -25,7 +27,11 @@ class MissingMapsScreen(carContext: CarContext, screenType: MissingMapsScreenTyp
 	override fun getTemplate(): Template {
 		val title = app.getString(screenType.titleId)
 		val message = app.getString(screenType.messageId)
-		val builder = MessageTemplate.Builder(message).setTitle(title)
+		val header = Header.Builder()
+			.setTitle(title)
+			.setStartHeaderAction(Action.BACK)
+			.build()
+		val builder = MessageTemplate.Builder(message).setHeader(header)
 
 		if (screenType == MissingMapsScreenType.POSSIBLE_MISSING_MAPS) {
 			builder.addAction(
@@ -45,7 +51,8 @@ class MissingMapsScreen(carContext: CarContext, screenType: MissingMapsScreenTyp
 			.addAction(
 				Action.Builder()
 					.setTitle(app.getString(R.string.view_on_phone))
-					.setOnClickListener {
+					// Opens the phone UI, so it must be blocked while driving (Auto app quality guidelines)
+					.setOnClickListener(ParkedOnlyOnClickListener.create {
 						val app = carContext.applicationContext as OsmandApplication
 						val params = Bundle()
 						params.putBoolean(RequiredMapsFragment.OPEN_FRAGMENT_KEY, true)
@@ -54,10 +61,9 @@ class MissingMapsScreen(carContext: CarContext, screenType: MissingMapsScreenTyp
 						app.getSettings().setStopOnMissingMaps(true)
 						app.carNavigationSession?.stopNavigation()
 						finish()
-					}
+					})
 					.build()
 			)
-			.setHeaderAction(Action.BACK)
 			.build()
 	}
 }

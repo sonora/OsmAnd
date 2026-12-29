@@ -793,16 +793,17 @@ public class BinaryMapIndexReader {
 		
 		return true;
 	}
-	public List<Amenity> readAmenityBlock(PoiRegion pr, long offset, int index) throws IOException {
+	public Amenity readAmenity(PoiRegion pr, long offset, int index) throws IOException {
 		poiAdapter.initCategories(pr);
 		codedIS.seek(pr.filePointer + offset);
 		long len = readInt(); 
 		long oldLim = codedIS.pushLimitLong((long) len);
 		SearchRequest<Amenity> sr = new SearchRequest<Amenity>();
-		poiAdapter.readPoiData(0, Integer.MAX_VALUE, 0, Integer.MAX_VALUE, 
+		boolean read = poiAdapter.readPoiData(0, Integer.MAX_VALUE, 0, Integer.MAX_VALUE, 
 				sr, pr, index, null, 0);
 		codedIS.popLimit(oldLim);
-		return sr.getSearchResults();
+		List<Amenity> res = sr.getSearchResults();
+		return read ? res.get(res.size() - 1) : null;
 	}
 	
 	public City readCityObject(AddressRegion r, long offset) throws IOException {
@@ -1527,6 +1528,11 @@ public class BinaryMapIndexReader {
 		return req.getSearchResults();
 	}
 	
+	// a read aborted by an error (OutOfMemoryError) leaves its limits on the stream and every next read fails
+	public void resetReadLimits() {
+		codedIS.popLimit(Long.MAX_VALUE);
+	}
+
 	public List<PrefixNameValue> readFullNameIndex(NameIndexReader reader) throws IOException {
 		codedIS.seek(reader.poiRegion != null ? reader.poiRegion.filePointer : reader.addressRegion.filePointer);
 		long old = codedIS.pushLimitLong(reader.poiRegion != null ? reader.poiRegion.length : reader.addressRegion.length);
@@ -1537,6 +1543,10 @@ public class BinaryMapIndexReader {
 			res = addressAdapter.readNameIndex(reader);
 		}
 		codedIS.popLimit(old);
+		if (res != null) {
+			// the blocks read before come first, in the order of a hash set: the order of the file whatever was read
+			res.sort((a, b) -> Long.compare(a.shift, b.shift));
+		}
 		return res;
 	}
 	
@@ -1826,10 +1836,10 @@ public class BinaryMapIndexReader {
 				raf.close();
 			}
 			codedIS = null;
-			mapIndexes.clear();
-			addressIndexes.clear();
-			transportIndexes.clear();
-			poiIndexes.clear();
+			mapIndexes = new ArrayList<MapIndex>();
+			addressIndexes = new ArrayList<AddressRegion>();
+			transportIndexes = new ArrayList<TransportIndex>();
+			poiIndexes = new ArrayList<PoiRegion>();
 		}
 	}
 
@@ -1997,10 +2007,6 @@ public class BinaryMapIndexReader {
 			this.bottom = bottom;
 		}
 
-		public boolean isSkippedDuplication() {
-			return resultMatcher != null && resultMatcher.isSkippedDuplication();
-		}
-		
 		public boolean publish(T obj) {
 			if (resultMatcher == null || resultMatcher.publish(obj)) {
 				if (priorityQueue != null && obj != null) {

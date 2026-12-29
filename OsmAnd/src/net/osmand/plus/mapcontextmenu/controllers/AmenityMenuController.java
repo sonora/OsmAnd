@@ -16,9 +16,9 @@ import net.osmand.data.Amenity;
 import net.osmand.data.LatLon;
 import net.osmand.data.PointDescription;
 import net.osmand.data.TransportStop;
+import net.osmand.data.TransportStopMatcher;
 import net.osmand.osm.MapPoiTypes;
 import net.osmand.osm.PoiCategory;
-import net.osmand.osm.PoiFilter;
 import net.osmand.osm.PoiType;
 import net.osmand.plus.OsmandApplication;
 import net.osmand.plus.R;
@@ -35,6 +35,8 @@ import net.osmand.plus.plugins.PluginsHelper;
 import net.osmand.plus.render.RenderingIcons;
 import net.osmand.plus.track.clickable.ClickableWayHelper;
 import net.osmand.plus.transport.TransportStopRoute;
+import net.osmand.plus.search.listitems.QuickSearchListItem;
+import net.osmand.plus.views.layers.POIMapLayer.SearchResultAmenity;
 import net.osmand.plus.views.layers.TransportStopHelper;
 import net.osmand.plus.wikivoyage.data.TravelArticle;
 import net.osmand.plus.wikivoyage.data.TravelGpx;
@@ -103,22 +105,10 @@ public class AmenityMenuController extends MenuController {
 	@Nullable
 	protected TransportStopController acquireTransportStopController(@NonNull Amenity amenity,
 			@NonNull MapActivity activity, @NonNull PointDescription description) {
-		if (amenity.getType().getKeyName().equals("transportation")) {
-			boolean showTransportStops = false;
-			PoiFilter filter = amenity.getType().getPoiFilterByName("public_transport");
-			if (filter != null) {
-				for (PoiType type : filter.getPoiTypes()) {
-					if (type.getKeyName().equals(amenity.getSubType())) {
-						showTransportStops = true;
-						break;
-					}
-				}
-			}
-			if (showTransportStops) {
-				TransportStop transportStop = TransportStopHelper.findBestTransportStopForAmenity(getApplication(), amenity);
-				if (transportStop != null) {
-					return new TransportStopController(activity, description, transportStop);
-				}
+		if (TransportStopMatcher.isPublicTransportStop(amenity)) {
+			TransportStop transportStop = TransportStopHelper.findBestTransportStopForAmenity(getApplication(), amenity);
+			if (transportStop != null) {
+				return new TransportStopController(activity, description, transportStop);
 			}
 		}
 		return null;
@@ -188,7 +178,15 @@ public class AmenityMenuController extends MenuController {
 				iconName = RenderingIcons.getBigIconNameForAmenity(ctx, amenity);
 			}
 		}
-		return iconName == null ? 0 : RenderingIcons.getBigIconResourceId(iconName);
+		if (iconName == null) {
+			return 0;
+		}
+		int iconId = RenderingIcons.getBigIconResourceId(iconName);
+		// a search result marker uses app icon names, e.g. ic_action_street_name
+		if (iconId == 0) {
+			iconId = RenderingIcons.getResIdOrDefault(ctx, iconName, 0);
+		}
+		return iconId;
 	}
 
 	@Override
@@ -217,21 +215,27 @@ public class AmenityMenuController extends MenuController {
 	public String getNameStr() {
 		String preferredLang = PluginsHelper.onGetMapObjectPreferredLang(amenity,
 				getPreferredMapAppLang(), getPreferredMapLang());
-		String name = amenity.getName(preferredLang, isTransliterateNames());
+		return getNameStr(amenity, preferredLang, isTransliterateNames());
+	}
+
+	@NonNull
+	public static String getNameStr(@NonNull Amenity amenity, @Nullable String lang, boolean transliterate) {
+		String name = amenity.getName(lang, transliterate);
 		String ref = amenity.getAdditionalInfo("ref");
-		if (!TextUtils.isEmpty(ref) && !ref.equals(name)) {
-			return name + " (" + ref + ")";
+		if (Algorithms.isNotEmpty(ref) && !ref.equals(name)) {
+			return Algorithms.isBlank(name) ? ref : name + " (" + ref + ")";
 		}
-		if (Algorithms.isEmpty(name) && amenity.getSubType().equalsIgnoreCase("atm")) {
-			String operator = amenity.getAdditionalInfo("operator");
-			if (!Algorithms.isEmpty(operator)) {
-				name = operator;
-			}
-		}
+		name = getNameOrOperator(name, amenity.getSubType(), amenity.getAdditionalInfo(Amenity.OPERATOR));
 		if (Algorithms.isEmpty(name) && amenity.isRouteTrack()) {
 			name = amenity.getAdditionalInfo(Amenity.ROUTE_ID);
 		}
 		return name;
+	}
+
+	@NonNull
+	public static String getNameOrOperator(@NonNull String name, @Nullable String subType, @Nullable String operator) {
+		return Algorithms.isEmpty(name) && "atm".equalsIgnoreCase(subType) && Algorithms.isNotEmpty(operator)
+				? operator : name; // Used for "ATM" in Amenity Menu, What's here list and Search Results
 	}
 
 	@NonNull
@@ -251,6 +255,13 @@ public class AmenityMenuController extends MenuController {
 
 	public static String getTypeStr(@NonNull OsmandApplication app, @NonNull Amenity amenity) {
 		ClickableWayHelper clickableWayHelper = app.getClickableWayHelper();
+		if (amenity instanceof SearchResultAmenity searchResultAmenity) {
+			// the marker of an address result has no poi subtype, it is named as the result list names it
+			String typeName = QuickSearchListItem.getTypeName(app, searchResultAmenity.getSearchResult());
+			if (!Algorithms.isEmpty(typeName)) {
+				return typeName;
+			}
+		}
 		if (amenity.isRouteTrack() || clickableWayHelper.isClickableWayAmenity(amenity)) {
 			return getTypeWithDistanceStr(amenity, app);
 		} else if (amenity.getType() != null && amenity.getType().isWiki()) {
@@ -396,6 +407,13 @@ public class AmenityMenuController extends MenuController {
 
 	@Override
 	public Drawable getRightIcon() {
+		boolean isClickableWay = getApplication().getClickableWayHelper().isClickableWayAmenity(amenity);
+		if (isClickableWay || amenity.isRouteTrack()) {
+			Drawable shield = NetworkRouteDrawable.getIconByAmenityShieldTags(amenity, getApplication(), !isLight(), isClickableWay);
+			if (shield != null) {
+				return shield;
+			}
+		}
 		String headerIcon = amenity.getIcon();
 		if (headerIcon != null) {
 			Drawable ic = RenderingIcons.getBigIcon(getMapActivity(), headerIcon);
@@ -407,9 +425,6 @@ public class AmenityMenuController extends MenuController {
 		if (region != null) {
 			return RenderingIcons.getBigIcon(getMapActivity(), "subway_" + region);
 		}
-		boolean isClickableWay = getApplication().getClickableWayHelper().isClickableWayAmenity(amenity);
-		return isClickableWay || amenity.isRouteTrack()
-				? NetworkRouteDrawable.getIconByAmenityShieldTags(amenity, getApplication(), !isLight(), isClickableWay)
-				: null;
+		return null;
 	}
 }

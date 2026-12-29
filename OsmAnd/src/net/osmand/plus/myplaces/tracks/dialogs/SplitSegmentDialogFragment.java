@@ -6,14 +6,11 @@ import static net.osmand.shared.gpx.GpxParameter.SPLIT_INTERVAL;
 import static net.osmand.shared.gpx.GpxParameter.SPLIT_TYPE;
 
 import android.app.Dialog;
-import android.content.DialogInterface;
 import android.os.Bundle;
-import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AbsListView;
-import android.widget.ArrayAdapter;
 import android.widget.ImageView;
 import android.widget.ListView;
 import android.widget.ProgressBar;
@@ -22,7 +19,6 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
-import androidx.appcompat.widget.ListPopupWindow;
 import androidx.appcompat.widget.Toolbar;
 import androidx.fragment.app.FragmentManager;
 
@@ -48,6 +44,9 @@ import net.osmand.plus.track.helpers.TrackDisplayHelper;
 import net.osmand.plus.utils.AndroidUtils;
 import net.osmand.plus.utils.ColorUtilities;
 import net.osmand.plus.utils.InsetTarget;
+import net.osmand.plus.widgets.popup.PopUpMenu;
+import net.osmand.plus.widgets.popup.PopUpMenuDisplayData;
+import net.osmand.plus.widgets.popup.PopUpMenuItem;
 import net.osmand.plus.utils.InsetTargetsCollection;
 import net.osmand.plus.utils.OsmAndFormatter;
 import net.osmand.plus.views.MapLayers;
@@ -58,7 +57,6 @@ import net.osmand.shared.gpx.GpxFile;
 import net.osmand.shared.gpx.primitives.TrkSegment;
 import net.osmand.shared.gpx.primitives.WptPt;
 import net.osmand.shared.io.KFile;
-import net.osmand.util.Algorithms;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -84,7 +82,6 @@ public class SplitSegmentDialogFragment extends BaseFullScreenDialogFragment imp
 
 	private long modifiedTime = -1;
 	private List<GpxDisplayGroup> displayGroups;
-	private List<GpxDisplayGroup> oldSplitGroups;
 
 	private View headerView;
 	private ListView listView;
@@ -105,7 +102,6 @@ public class SplitSegmentDialogFragment extends BaseFullScreenDialogFragment imp
 				selectedGpxFile = new SelectedGpxFile();
 				selectedGpxFile.setGpxFile(gpxFile, app);
 			}
-			oldSplitGroups = selectedGpxFile.getSplitGroups(app);
 
 			GpxDataItemCallback callback = new GpxDataItemCallback() {
 				@Override
@@ -226,25 +222,28 @@ public class SplitSegmentDialogFragment extends BaseFullScreenDialogFragment imp
 			}
 			updateSplitIntervalView(splitIntervalView);
 			splitIntervalView.setOnClickListener(v -> {
-				ListPopupWindow popup = new ListPopupWindow(v.getContext());
-				popup.setAnchorView(splitIntervalView);
-				popup.setContentWidth(AndroidUtils.dpToPx(app, 200f));
-				popup.setModal(true);
-				popup.setDropDownGravity(Gravity.END | Gravity.TOP);
-				popup.setVerticalOffset(AndroidUtils.dpToPx(app, -48f));
-				popup.setHorizontalOffset(AndroidUtils.dpToPx(app, -6f));
-				popup.setAdapter(new ArrayAdapter<>(v.getContext(),
-						R.layout.popup_list_text_item, options));
-				popup.setOnItemClickListener((parent, view, position, id) -> {
-					selectedSplitInterval = position;
-					List<GpxDisplayGroup> groups = getDisplayGroups();
-					if (!groups.isEmpty()) {
-						updateSplit(groups, selectedGpxFile);
-					}
-					popup.dismiss();
-					updateSplitIntervalView(splitIntervalView);
-				});
-				popup.show();
+				List<PopUpMenuItem> items = new ArrayList<>();
+				for (int i = 0; i < options.size(); i++) {
+					final int position = i;
+					PopUpMenuItem item = new PopUpMenuItem.Builder(v.getContext())
+							.setTitle(options.get(i))
+							.setSelected(selectedSplitInterval == position)
+							.setOnClickListener(it -> {
+								selectedSplitInterval = position;
+								List<GpxDisplayGroup> groups = getDisplayGroups();
+								if (!groups.isEmpty()) {
+									updateSplit(groups, selectedGpxFile);
+								}
+								updateSplitIntervalView(splitIntervalView);
+							})
+							.create();
+					items.add(item);
+				}
+				PopUpMenuDisplayData displayData = new PopUpMenuDisplayData();
+				displayData.anchorView = splitIntervalView;
+				displayData.menuItems = items;
+				displayData.nightMode = nightMode;
+				PopUpMenu.show(displayData);
 			});
 			splitIntervalView.setVisibility(View.VISIBLE);
 		} else {
@@ -297,10 +296,6 @@ public class SplitSegmentDialogFragment extends BaseFullScreenDialogFragment imp
 			@Override
 			public void trackSplittingFinished(boolean success) {
 				AndroidUiHelper.updateVisibility(progressBar, false);
-				if (success) {
-					List<GpxDisplayGroup> groups = getDisplayGroups();
-					selectedGpxFile.setSplitGroups(groups, app);
-				}
 				updateContent();
 			}
 		};
@@ -398,7 +393,11 @@ public class SplitSegmentDialogFragment extends BaseFullScreenDialogFragment imp
 			modifiedTime = gpxFile.getModifiedTime();
 			GpxDisplayHelper displayHelper = app.getGpxDisplayHelper();
 			List<GpxDisplayGroup> collectedGroup = displayHelper.collectDisplayGroups(selectedGpxFile, gpxFile, true, true);
-			displayGroups = TrackDisplayHelper.filterGroups(collectedGroup, filterTypes);
+			// The cached groups are drawn on the map and shown in the track menu, so the analysis splits copies.
+			displayGroups = new ArrayList<>();
+			for (GpxDisplayGroup group : TrackDisplayHelper.filterGroups(collectedGroup, filterTypes)) {
+				displayGroups.add(group.copy());
+			}
 		}
 		return displayGroups;
 	}
@@ -433,14 +432,8 @@ public class SplitSegmentDialogFragment extends BaseFullScreenDialogFragment imp
 	@NonNull
 	private List<GpxDisplayItem> getSplitSegments() {
 		List<GpxDisplayItem> splitSegments = new ArrayList<>();
-		List<GpxDisplayGroup> result;
-		if (!Algorithms.isEmpty(selectedGpxFile.getSplitGroups(app))) {
-			result = selectedGpxFile.getSplitGroups(app);
-		} else {
-			result = displayHelper.getGpxFile(true);
-		}
-
-		if (result != null && !result.isEmpty() && !segment.getPoints().isEmpty()) {
+		List<GpxDisplayGroup> result = getDisplayGroups();
+		if (!result.isEmpty() && !segment.getPoints().isEmpty()) {
 			for (GpxDisplayGroup group : result) {
 				TrackDisplayGroup trackGroup = getTrackDisplayGroup(group);
 				if (trackGroup != null) {
@@ -505,7 +498,7 @@ public class SplitSegmentDialogFragment extends BaseFullScreenDialogFragment imp
 			MapLayers mapLayers = app.getOsmandMap().getMapLayers();
 			WptPt wptPt = currentGpxDisplayItem.getLabelPoint();
 
-			SelectedGpxPoint gpxPoint = new SelectedGpxPoint(selectedGpxFile, wptPt);
+			SelectedGpxPoint gpxPoint = SelectedGpxPoint.createSplitItem(selectedGpxFile, currentGpxDisplayItem);
 			LatLon latLon = new LatLon(wptPt.getLatitude(), wptPt.getLongitude());
 			PointDescription pointDescription = mapLayers.getGpxLayer().getObjectName(gpxPoint);
 			mapLayers.getContextMenuLayer().showContextMenu(latLon, pointDescription, gpxPoint, null);
@@ -513,8 +506,7 @@ public class SplitSegmentDialogFragment extends BaseFullScreenDialogFragment imp
 	}
 
 	@Override
-	public void onDismiss(@NonNull DialogInterface dialog) {
-		super.onDismiss(dialog);
-		selectedGpxFile.setSplitGroups(oldSplitGroups, app, true);
+	public String getAnalyticsScreen() {
+		return "split_segment";
 	}
 }

@@ -176,6 +176,10 @@ public class ColorsPaletteFragment extends BaseFullScreenDialogFragment implemen
 	@Override
 	public void onDestroy() {
 		super.onDestroy();
+		if (controller == null) {
+			// Restored after process death without its controller, already dismissed in onCreate()
+			return;
+		}
 		controller.detachView(this);
 		FragmentActivity activity = getActivity();
 		if (activity != null && !activity.isChangingConfigurations()) {
@@ -200,5 +204,10 @@ public class ColorsPaletteFragment extends BaseFullScreenDialogFragment implemen
 			dialogManager.register(ALL_PALETTE_ITEMS_PROCESS_ID, controller);
 			new ColorsPaletteFragment().show(fragmentManager, TAG);
 		}
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "colors_palette";
 	}
 }

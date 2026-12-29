@@ -2,7 +2,6 @@ package net.osmand.plus.search.dialogs
 
 import android.content.Context
 import android.util.AttributeSet
-import android.util.TypedValue
 import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Row
@@ -26,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.AbstractComposeView
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.painterResource
@@ -34,8 +32,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import net.osmand.plus.R
+import net.osmand.plus.widgets.popup.colorAttr
 import net.osmand.util.Algorithms
 
 class SearchScopeChip @JvmOverloads constructor(
@@ -47,14 +49,35 @@ class SearchScopeChip @JvmOverloads constructor(
 	private var scopeName by mutableStateOf<String?>(null)
 	private var nightMode by mutableStateOf(false)
 
+	private var ownerLifecycle: Lifecycle? = null
+
+	// ListView drops rows from its scrap heap without detaching them from the window
+	// (AbsListView.RecycleBin.pruneScrapViews), and only onDetachedFromWindow takes the inner
+	// AndroidComposeView out of AccessibilityManager and AndroidComposeView.composeViews.
+	// Removing the inner view detaches it, so a dropped row no longer holds the window.
+	private val releaseOnDestroy = object : DefaultLifecycleObserver {
+		override fun onDestroy(owner: LifecycleOwner) {
+			disposeComposition()
+			removeAllViews()
+		}
+	}
+
 	init {
 		isClickable = false
 		isFocusable = false
 	}
 
+	override fun onAttachedToWindow() {
+		super.onAttachedToWindow()
+		ownerLifecycle = findViewTreeLifecycleOwner()?.lifecycle
+		ownerLifecycle?.addObserver(releaseOnDestroy)
+	}
+
 	override fun onDetachedFromWindow() {
 		disposeComposition()
 		super.onDetachedFromWindow()
+		ownerLifecycle?.removeObserver(releaseOnDestroy)
+		ownerLifecycle = null
 	}
 
 	fun setScopeName(scopeName: CharSequence?, nightMode: Boolean) {
@@ -106,18 +129,4 @@ class SearchScopeChip @JvmOverloads constructor(
 			}
 		}
 	}
-}
-
-@Composable
-private fun colorAttr(attrId: Int): Color {
-	val context = LocalContext.current
-	val typedValue = TypedValue()
-	context.theme.resolveAttribute(attrId, typedValue, true)
-	return Color(
-		if (typedValue.resourceId != 0) {
-			ContextCompat.getColor(context, typedValue.resourceId)
-		} else {
-			typedValue.data
-		}
-	)
 }

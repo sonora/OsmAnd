@@ -61,6 +61,7 @@ import net.osmand.plus.mapmarkers.MapMarkersHelper;
 import net.osmand.plus.render.OsmandDashPathEffect;
 import net.osmand.plus.resources.ResourceManager;
 import net.osmand.plus.settings.backend.OsmandSettings;
+import net.osmand.plus.utils.AndroidUtils;
 import net.osmand.plus.utils.NativeUtilities;
 import net.osmand.plus.utils.OsmAndFormatter;
 import net.osmand.plus.views.OsmandMapTileView;
@@ -149,7 +150,9 @@ public class MapMarkersLayer extends OsmandMapLayer implements IContextMenuProvi
 
 	//OpenGL
 	private int markersCount;
+	private int markersVersion;
 	private VectorLinesCollection vectorLinesCollection;
+	private VectorLinesCollection clearedVectorLinesCollection;
 	private List<VectorLinePair> lines;
 	private MapMarkersCollection distanceMarkersCollection;
 	private final List<MapMarker> displayedMarkers = new ArrayList<>();
@@ -332,7 +335,8 @@ public class MapMarkersLayer extends OsmandMapLayer implements IContextMenuProvi
 		List<MapMarker> activeMapMarkers = (customObjectsDelegate != null) ? customObjectsDelegate.getMapObjects() : markersHelper.getMapMarkers();
 		MapRendererView mapRenderer = getMapRenderer();
 		if (mapRenderer != null) {
-			if (markersCount != activeMapMarkers.size() || mapActivityInvalidated) {
+			int markersVersion = markersHelper.getMarkersVersion();
+			if (markersCount != activeMapMarkers.size() || this.markersVersion != markersVersion || mapActivityInvalidated) {
 				clearMapMarkersCollections();
 				clearVectorLinesCollections();
 				cachedPaths.clear();
@@ -340,6 +344,7 @@ public class MapMarkersLayer extends OsmandMapLayer implements IContextMenuProvi
 			}
 			initMarkersCollection();
 			markersCount = activeMapMarkers.size();
+			this.markersVersion = markersVersion;
 			mapActivityInvalidated = false;
 		}
 
@@ -749,7 +754,8 @@ public class MapMarkersLayer extends OsmandMapLayer implements IContextMenuProvi
 	}
 
 	private boolean isMarkerOnFavorite(@NonNull MapMarker marker) {
-		return marker.point != null && getApplication().getFavoritesHelper().getVisibleFavByLatLon(marker.point) != null;
+		FavouritesLayer favouritesLayer = getApplication().getOsmandMap().getMapLayers().getFavouritesLayer();
+		return marker.point != null && favouritesLayer != null && favouritesLayer.hasPointOnMapAt(marker.point);
 	}
 
 	@Nullable
@@ -854,13 +860,22 @@ public class MapMarkersLayer extends OsmandMapLayer implements IContextMenuProvi
 		}
 		mapMarkersCollection = new MapMarkersCollection();
 		mapRenderer.addSymbolsProvider(mapMarkersCollection);
-		OsmandApplication app = getApplication();
-		MapMarkersHelper markersHelper = app.getMapMarkersHelper();
 		updateBitmaps(false);
+		addMapMarkers(mapMarkersCollection, 1f);
+	}
 
+	/**
+	 * OpenGL. Adds the map markers to {@code collection}: to the one of this layer, or to the one of a map on
+	 * another screen, whose icons are {@code scale} times as large.
+	 */
+	public void addMapMarkers(@NonNull MapMarkersCollection collection, float scale) {
+		MapMarkersHelper markersHelper = getApplication().getMapMarkersHelper();
 		for (MapMarker marker : markersHelper.getMapMarkers()) {
 			if (!overlappedByWaypoint(marker) && !isSynced(marker)) {
 				Bitmap bmp = getMapMarkerBitmap(marker.colorIndex);
+				if (scale != 1f) {
+					bmp = AndroidUtils.scaleBitmap(bmp, (int) (bmp.getWidth() * scale), (int) (bmp.getHeight() * scale), true);
+				}
 				MapMarkerBuilder mapMarkerBuilder = new MapMarkerBuilder();
 				PointI pointI = NativeUtilities.getPoint31FromLatLon(marker.getLatitude(), marker.getLongitude());
 				int color = getColorByIndex(marker.colorIndex);
@@ -875,7 +890,7 @@ public class MapMarkersLayer extends OsmandMapLayer implements IContextMenuProvi
 						.setPinIconHorisontalAlignment(net.osmand.core.jni.MapMarker.PinIconHorisontalAlignment.CenterHorizontal)
 						.setPinIconOffset(new PointI(bmp.getWidth() / 3, 0))
 						.setAccuracyCircleBaseColor(NativeUtilities.createFColorRGB(color))
-						.buildAndAddToCollection(mapMarkersCollection)
+						.buildAndAddToCollection(collection)
 						.setUpdateAfterCreated(true);
 			}
 		}
@@ -976,6 +991,7 @@ public class MapMarkersLayer extends OsmandMapLayer implements IContextMenuProvi
 			return;
 		}
 
+		clearedVectorLinesCollection = null;
 		mapRenderer.addSymbolsProvider(vectorLinesCollection);
 		mapRenderer.addSymbolsProvider(distanceMarkersCollection);
 
@@ -1024,7 +1040,12 @@ public class MapMarkersLayer extends OsmandMapLayer implements IContextMenuProvi
 	 */
 	protected void clearVectorLinesCollections() {
 		MapRendererView mapRenderer = getMapRenderer();
+		// called on every redraw while the lines are off: do the native work once per collection
+		if (vectorLinesCollection == clearedVectorLinesCollection) {
+			return;
+		}
 		if (mapRenderer != null && vectorLinesCollection != null && distanceMarkersCollection != null) {
+			clearedVectorLinesCollection = vectorLinesCollection;
 			QListVectorLine lines = vectorLinesCollection.getLines();
 			QListMapMarker markers = distanceMarkersCollection.getMarkers();
 			distanceMarkerCaptions.clear();

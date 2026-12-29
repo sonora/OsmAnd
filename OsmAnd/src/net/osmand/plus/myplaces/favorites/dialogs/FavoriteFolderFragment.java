@@ -41,6 +41,7 @@ import net.osmand.plus.utils.AndroidUtils;
 import net.osmand.plus.utils.ColorUtilities;
 import net.osmand.plus.utils.InsetTarget.Type;
 import net.osmand.plus.utils.InsetTargetsCollection;
+import net.osmand.shared.favorites.FavoriteFolderPath;
 import net.osmand.shared.gpx.GpxUtilities.PointsGroup;
 import net.osmand.util.Algorithms;
 import net.osmand.util.MapUtils;
@@ -294,10 +295,12 @@ public class FavoriteFolderFragment extends BaseFavoriteListFragment
 		if (selectionMode) {
 			ab.setBackgroundDrawable(new ColorDrawable(ColorUtilities.getToolbarActiveColor(app, isNightMode())));
 			ab.setTitle(String.valueOf(selectionHelper.getSelectedItems().size()));
+			ab.setSubtitle(null);
 			AndroidUiHelper.setStatusBarColor(activity, ColorUtilities.getColor(app, ColorUtilities.getStatusBarActiveColorId(isNightMode())));
 		} else {
 			ab.setBackgroundDrawable(new ColorDrawable(ColorUtilities.getAppBarColor(app, isNightMode())));
 			ab.setTitle(getSelectedFolderTitle());
+			ab.setSubtitle(getSelectedFolderSubtitle());
 			activity.updateStatusBarColor();
 		}
 	}
@@ -405,13 +408,22 @@ public class FavoriteFolderFragment extends BaseFavoriteListFragment
 				FavoriteSelection selection = new FavoriteSelection(selectionHelper.getSelectedItems());
 				if (selection.isOnlyPoints()) {
 					menu.showPointsSelectOptionsMenu(view, selection.getPoints(), selectedGroup, nightMode,
-							FavoriteFolderFragment.this, FavoriteFolderFragment.this, FavoriteFolderFragment.this);
+							FavoriteFolderFragment.this, FavoriteFolderFragment.this, FavoriteFolderFragment.this, FavoriteFolderFragment.this);
 				} else if (selection.hasFolders()) {
 					menu.showDeleteSelectionOptionsMenu(view, selection, nightMode, FavoriteFolderFragment.this);
 				}
 			}
 		}
 		return false;
+	}
+
+	@Override
+	protected void changeTitle(@NonNull String title) {
+		super.changeTitle(title);
+		ActionBar actionBar = getSupportActionBar();
+		if (actionBar != null) {
+			actionBar.setSubtitle(selectionMode ? null : getSelectedFolderSubtitle());
+		}
 	}
 
 	@Override
@@ -432,7 +444,7 @@ public class FavoriteFolderFragment extends BaseFavoriteListFragment
 			changeTitle(String.valueOf(selectionHelper.getSelectedItems().size()));
 			updateContent();
 		} else if (selectedPoint != null) {
-			helper.editFavouriteName(selectedPoint, selectedPoint.getName(), category, selectedPoint.getDescription(), selectedPoint.getAddress());
+			helper.editFavouritesGroup(Collections.singletonList(selectedPoint), category);
 		} else {
 			FavoriteGroup group = helper.getGroup(pointsGroup.getName());
 			if (group != null) {
@@ -498,6 +510,12 @@ public class FavoriteFolderFragment extends BaseFavoriteListFragment
 		return folder;
 	}
 
+	@Nullable
+	@Override
+	protected String getImportTargetFolder() {
+		return getSelectedFolderPath();
+	}
+
 	@NonNull
 	private List<FavoriteFolder> getChildFolders(@Nullable FavoriteFolder selectedFolder) {
 		if (selectedFolder == null || isRootExactFolder(selectedFolder)) {
@@ -550,6 +568,12 @@ public class FavoriteFolderFragment extends BaseFavoriteListFragment
 		return FavoriteFolderFormatter.getDisplayName(app, selectedFolderPath);
 	}
 
+	@Nullable
+	private String getSelectedFolderSubtitle() {
+		String parentPath = FavoriteFolderPath.parentPath(selectedFolderPath);
+		return Algorithms.isEmpty(parentPath) ? null : FavoriteFolderFormatter.getBreadcrumb(app, parentPath);
+	}
+
 	@NonNull
 	private String getSelectedFolderSortId() {
 		return selectedFolderPath != null ? selectedFolderPath : "";
@@ -578,5 +602,10 @@ public class FavoriteFolderFragment extends BaseFavoriteListFragment
 					.addToBackStack(TAG)
 					.commitAllowingStateLoss();
 		}
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "favorite_folder";
 	}
 }

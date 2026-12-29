@@ -267,6 +267,12 @@ public class BasicEditPoiFragment extends BaseFullScreenFragment implements OnFr
 			contentAdapter.notifyDataSetChanged();
 		}
 
+		public void removeOpeningHoursRule(int position) {
+			openingHours.getRules().remove(position);
+			updateViews();
+			updateHoursData();
+		}
+
 		public void replaceOpeningHours(OpeningHoursParser.OpeningHours openingHours) {
 			this.openingHours = openingHours;
 		}
@@ -288,5 +294,10 @@ public class BasicEditPoiFragment extends BaseFullScreenFragment implements OnFr
 				}
 			}
 		}
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "basic_edit_poi";
 	}
 }

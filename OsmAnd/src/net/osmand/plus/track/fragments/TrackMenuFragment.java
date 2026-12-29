@@ -33,6 +33,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.PointF;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
@@ -56,6 +57,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AlertDialog;
+import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
 import androidx.fragment.app.FragmentManager;
 
@@ -64,6 +66,7 @@ import com.google.android.material.bottomnavigation.BottomNavigationView;
 import net.osmand.CallbackWithObject;
 import net.osmand.IndexConstants;
 import net.osmand.Location;
+import net.osmand.binary.ObfConstants;
 import net.osmand.plus.helpers.MapDisplayPositionManager;
 import net.osmand.plus.settings.enums.MapPosition;
 import net.osmand.plus.shared.SharedUtil;
@@ -133,7 +136,6 @@ import net.osmand.plus.track.helpers.RouteActivitySelectionHelper;
 import net.osmand.plus.track.helpers.SelectedGpxFile;
 import net.osmand.plus.track.helpers.TrackDisplayHelper;
 import net.osmand.plus.track.helpers.save.SaveGpxHelper;
-import net.osmand.plus.track.helpers.save.SaveGpxListener;
 import net.osmand.plus.utils.AndroidUtils;
 import net.osmand.plus.utils.ColorUtilities;
 import net.osmand.plus.utils.FileUtils;
@@ -141,6 +143,7 @@ import net.osmand.plus.utils.FileUtils.RenameCallback;
 import net.osmand.plus.utils.InsetTarget;
 import net.osmand.plus.utils.InsetTargetsCollection;
 import net.osmand.plus.utils.InsetsUtils.InsetSide;
+import net.osmand.plus.utils.NativeUtilities;
 import net.osmand.plus.utils.UiUtilities;
 import net.osmand.plus.utils.UpdateLocationUtils;
 import net.osmand.plus.utils.UpdateLocationUtils.UpdateLocationViewCache;
@@ -148,6 +151,7 @@ import net.osmand.plus.views.AddGpxPointBottomSheetHelper.NewGpxPoint;
 import net.osmand.plus.views.OsmandMapTileView;
 import net.osmand.plus.widgets.IconPopupMenu;
 import net.osmand.plus.widgets.tools.SimpleTextWatcher;
+import net.osmand.shared.data.Amenity;
 import net.osmand.shared.data.KQuadRect;
 import net.osmand.shared.gpx.GpxFile;
 import net.osmand.shared.gpx.GpxHelper;
@@ -221,6 +225,7 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 	private GPXTabItemType chartTabToOpen;
 	private SelectedGpxPoint gpxPoint;
 	private TrackChartPoints trackChartPoints;
+	private LatLon mapMovedToPoint;
 	private RouteActivitySelectionHelper routeActivitySelectionHelper;
 	private RouteKey routeKey;
 	private boolean temporarySelected;
@@ -353,31 +358,6 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 		} else if (selectedGpxFile != null) {
 			onSelectedGpxFileAvailable();
 		}
-
-		activity.getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-			public void handleOnBackPressed() {
-				if (getCurrentMenuState() != MenuState.HEADER_ONLY && isPortrait()) {
-					openMenuHeaderOnly();
-				} else {
-					dismiss();
-					hideSelectedGpx();
-
-					MapActivity mapActivity = getMapActivity();
-					if (mapActivity != null) {
-						MapContextMenu contextMenu = mapActivity.getContextMenu();
-						PointDescription pointDescription = contextMenu.getPointDescription();
-						if (pointDescription != null && pointDescription.isGpxPoint()) {
-							contextMenu.init(contextMenu.getLatLon(), pointDescription, contextMenu.getObject());
-							contextMenu.show();
-						} else if (Algorithms.objectEquals(callingFragmentTag, QuickSearchDialogFragment.TAG)) {
-							mapActivity.getFragmentsHelper().showQuickSearch(ShowQuickSearchMode.CURRENT, false);
-						} else {
-							mapActivity.launchPrevActivityIntent();
-						}
-					}
-				}
-			}
-		});
 	}
 
 	private void onSelectedGpxFileAvailable() {
@@ -409,6 +389,13 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 			gpxTitle = gpxFile.getArticleTitle();
 		} else {
 			gpxTitle = GpxHelper.INSTANCE.getGpxTitle(Algorithms.getFileWithoutDirs(gpxFile.getPath()));
+			String routeId = gpxFile.getExtensionsToRead().get(Amenity.ROUTE_ID);
+			String routeName = gpxFile.getMetadata().getName();
+			if (routeId != null && ObfConstants.getOsmIdFromPrefixedRouteId(routeId) > 0
+					&& Algorithms.isNotEmpty(routeName) && gpxTitle.equals(Algorithms.sanitizeFileName(routeName))) {
+				// Restore characters replaced in the sanitized file name.
+				gpxTitle = routeName;
+			}
 		}
 	}
 
@@ -458,6 +445,52 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 
 	private void setAnalysis(@Nullable GpxTrackAnalysis analysis) {
 		this.analysis = analysis;
+	}
+
+	@Override
+	public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
+		super.onViewCreated(view, savedInstanceState);
+		OnBackPressedCallback backPressedCallback = new OnBackPressedCallback(true) {
+			public void handleOnBackPressed() {
+				if (isHidden() && isOtherFragmentVisible()) {
+					setEnabled(false);
+					requireMyActivity().getOnBackPressedDispatcher().onBackPressed();
+					setEnabled(true);
+					return;
+				}
+				if (getCurrentMenuState() != MenuState.HEADER_ONLY && isPortrait()) {
+					openMenuHeaderOnly();
+				} else {
+					dismiss();
+					hideSelectedGpx();
+
+					MapActivity mapActivity = getMapActivity();
+					if (mapActivity != null) {
+						MapContextMenu contextMenu = mapActivity.getContextMenu();
+						PointDescription pointDescription = contextMenu.getPointDescription();
+						if (pointDescription != null && pointDescription.isGpxPoint()) {
+							contextMenu.init(contextMenu.getLatLon(), pointDescription, contextMenu.getObject());
+							contextMenu.show();
+						} else if (Algorithms.objectEquals(callingFragmentTag, QuickSearchDialogFragment.TAG)) {
+							mapActivity.getFragmentsHelper().showQuickSearch(ShowQuickSearchMode.CURRENT, false);
+						} else {
+							mapActivity.launchPrevActivityIntent();
+						}
+					}
+				}
+			}
+		};
+		requireMyActivity().getOnBackPressedDispatcher().addCallback(getViewLifecycleOwner(), backPressedCallback);
+	}
+
+	private boolean isOtherFragmentVisible() {
+		for (Fragment fragment : getParentFragmentManager().getFragments()) {
+			View view = fragment.getView();
+			if (fragment != this && fragment.isVisible() && view != null && view.isShown()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	@Override
@@ -667,6 +700,7 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 			backIconId = AndroidUtils.getNavigationIconResId(app);
 		} else {
 			backButtonText.setVisibility(View.GONE);
+			backButtonContainer.setContentDescription(getString(R.string.shared_string_close));
 			backIconId = R.drawable.ic_action_close;
 		}
 		backButtonIcon.setImageResource(backIconId);
@@ -915,7 +949,11 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 		super.updateMainViewLayout(posY);
 		updateStatusBarColor();
 		updateToolbar(posY, true);
-		mapDisplayPositionManager.updateMapDisplayPosition(true);
+		if (posY == getViewY()) {
+			// the menu has settled at posY (laid out there or at the end of an animation),
+			// so the map center has to move into the part of the map it does not cover
+			mapDisplayPositionManager.updateMapDisplayPosition(true);
+		}
 	}
 
 	@Override
@@ -1113,6 +1151,8 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 			boolean topControlsVisible = shouldShowTopControls(menuVisible);
 			boolean bottomControlsVisible = shouldShowBottomControls(menuVisible);
 			mapActivity.getWidgetsVisibilityHelper().updateControlsVisibility(topControlsVisible, bottomControlsVisible);
+			// show or hide the top widgets panel before the map center is placed beside the menu, not on the next redraw
+			mapActivity.getMapLayers().getMapInfoLayer().updateVerticalPanels();
 			mapActivity.refreshMap();
 		}
 	}
@@ -1196,7 +1236,7 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 				} else {
 					GpxSelectionParams params = GpxSelectionParams.newInstance().syncGroup().saveSelection();
 					if (!isGpxFileSelected(app, gpxFile)) {
-						params.showOnMap().selectedByUser().addToHistory().addToMarkers();
+						params.showOnMap().selectedByUser().addToMarkers();
 					} else {
 						params.hideFromMap();
 					}
@@ -1411,11 +1451,9 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 			RotatedTileBox tb = tileView.getRotatedTileBox();
 			int tileBoxWidthPx = 0;
 			int tileBoxHeightPx = 0;
-			int marginStartPx = 0;
 
 			if (!isPortrait()) {
 				tileBoxWidthPx = tb.getPixWidth() - getWidth();
-				marginStartPx = getWidth();
 			} else {
 				int fHeight = getViewHeight() - y - AndroidUtils.getStatusBarHeight(mapActivity);
 				tileBoxHeightPx = tb.getPixHeight() - fHeight;
@@ -1423,8 +1461,8 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 
 			boolean contains = tileView.fullyContains(tb, r.getLeft(), r.getTop(), r.getRight(), r.getBottom());
 			if (!contains && r.getLeft() != 0 && r.getRight() != 0) {
-				tileView.fitRectToMap(r.getLeft(), r.getRight(), r.getTop(), r.getBottom(),
-						tileBoxWidthPx, tileBoxHeightPx, 0, marginStartPx);
+				tileView.fitRectToMapCenter(r.getLeft(), r.getRight(), r.getTop(), r.getBottom(),
+						tileBoxWidthPx, tileBoxHeightPx);
 			}
 			adjustMapPosition = false;
 		}
@@ -1565,6 +1603,40 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 	}
 
 	@Override
+	public void onChartPointSelected(TrkSegment segment, double lat, double lon) {
+		onPointSelected(segment, lat, lon);
+		MapActivity mapActivity = getMapActivity();
+		if (mapActivity != null && (!isPortrait() || getCurrentMenuState() != MenuState.FULL_SCREEN)) {
+			showPointInVisibleMap(mapActivity.getMapView(), lat, lon);
+		}
+	}
+
+	private void showPointInVisibleMap(@NonNull OsmandMapTileView mapView, double lat, double lon) {
+		RotatedTileBox tb = mapView.getRotatedTileBox();
+		Rect visibleRect = mapDisplayPositionManager.getVisibleMapRect();
+		if (visibleRect == null) {
+			visibleRect = new Rect(0, 0, tb.getPixWidth(), tb.getPixHeight());
+		}
+		visibleRect.inset(visibleRect.width() / 10, visibleRect.height() / 10);
+		PointF pixel = NativeUtilities.getPixelFromLatLon(mapView.getMapRenderer(), tb, lat, lon);
+		if (!visibleRect.contains((int) pixel.x, (int) pixel.y)) {
+			LatLon point = new LatLon(lat, lon);
+			if (mapView.getAnimatedDraggingThread().isAnimating()) {
+				if (mapView.getMapRenderer() == null && point.equals(mapMovedToPoint)) {
+					// a point reported again (a tap reports it twice): with Version 1 of the map engine the next step
+					// of the animation started for it could overwrite setLatLon()
+					mapView.getAnimatedDraggingThread().stopAnimatingSync();
+				}
+				// as TrackDetailsMenu does: while the highlight is dragged, do not wait for the running animation to stop
+				mapView.setLatLon(lat, lon);
+			} else {
+				mapView.getAnimatedDraggingThread().startMoving(lat, lon, mapView.getZoom(), mapView.getZoomFloatPart());
+			}
+			mapMovedToPoint = point;
+		}
+	}
+
+	@Override
 	public void openSplitInterval(GpxDisplayItem gpxItem, TrkSegment trkSegment) {
 		FragmentManager fragmentManager = getFragmentManager();
 		if (fragmentManager != null && displayHelper != null) {
@@ -1691,7 +1763,7 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 				boolean showOnMap = GpxSelectionHelper.isGpxFileSelected(app, gpx);
 				GpxSelectionParams params = GpxSelectionParams.newInstance().syncGroup().saveSelection();
 				if (showOnMap) {
-					params.showOnMap().selectedByUser().addToMarkers().addToHistory();
+					params.showOnMap().selectedByUser().addToMarkers();
 				} else {
 					params.hideFromMap();
 				}
@@ -1761,9 +1833,15 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 
 	@Override
 	public void onFinishFiltering(@NonNull GpxFile filteredGpxFile) {
+		// restored after process death under the GPS filter, the menu may have neither its track nor its views yet
+		if (selectedGpxFile == null) {
+			return; // the loaded track brings the filtered one with it
+		}
 		displayHelper.setFilteredGpxFile(filteredGpxFile);
 		analysis = selectedGpxFile.getTrackSummaryAnalysisToDisplay(app);
-		updateContent();
+		if (getCardsContainer() != null) {
+			updateContent();
+		}
 	}
 
 	@Override
@@ -1840,7 +1918,7 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 	private static void selectAndProcessGpx(@NonNull OsmandApplication app, @NonNull GpxFile gpxFile,
 	                                        @NonNull CallbackWithObject<SelectedGpxFile> callback) {
 		GpxSelectionParams params = GpxSelectionParams.newInstance().showOnMap().syncGroup()
-				.selectedByUser().addToHistory().addToMarkers().saveSelection();
+				.selectedByUser().addToMarkers().saveSelection();
 
 		SelectedGpxFile selectGpxFile = app.getSelectedGpxHelper().selectGpxFile(gpxFile, params);
 		if (selectGpxFile != null) {
@@ -1947,5 +2025,10 @@ public class TrackMenuFragment extends ContextMenuScrollFragment implements Card
 	@Override
 	public boolean shouldProjectMapDisplayPositionToVisibleRect(@NonNull MapPosition position) {
 		return true;
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "track_menu";
 	}
 }

@@ -67,6 +67,7 @@ public class Zoom {
 	}
 
 	public void calculateAnimatedZoom(MapRendererView mapRendererView, int currentBaseZoom, float deltaZoom) {
+		deltaZoom = Math.max(-64, Math.min(64, deltaZoom));
 		while (zoomFloatPart + deltaZoom >= 0.5) {
 			deltaZoom--;
 			baseZoom++;
@@ -96,10 +97,12 @@ public class Zoom {
             maxZoom = mapRendererView.getMaxZoomLevel();
         }
 
-        if (baseZoom == (int) maxZoom && zoomFloatPart + deltaZoom > maxZoom - baseZoom) {
+        if (baseZoom >= (int) maxZoom && zoomFloatPart + deltaZoom > maxZoom - baseZoom) {
+            baseZoom = (int) maxZoom;
             deltaZoom = maxZoom - baseZoom - zoomFloatPart;
         }
-        else if (baseZoom == (int) Math.ceil(minZoom) && zoomFloatPart + deltaZoom < minZoom - baseZoom) {
+        else if (baseZoom <= (int) Math.ceil(minZoom) && zoomFloatPart + deltaZoom < minZoom - baseZoom) {
+            baseZoom = (int) Math.ceil(minZoom);
             deltaZoom = minZoom - baseZoom - zoomFloatPart;
         }
 

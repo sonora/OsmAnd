@@ -43,7 +43,7 @@ class GpxDataItem private constructor(
 	}
 
 	fun copyData(item: GpxDataItem) {
-		for (entry in item.map.entries) {
+		for (entry in item.map.block { it.toMap() }.entries) {
 			val parameter = entry.key
 			if (parameter !in listOf(
 					GpxParameter.FILE_NAME,
@@ -134,6 +134,11 @@ class GpxDataItem private constructor(
 				setParameter(
 					GpxParameter.SHOW_ARROWS,
 					if (gpxFile.isShowArrowsSet()) gpxFile.isShowArrows() else null)
+
+			GpxParameter.LINE_STYLE ->
+				setParameter(
+					GpxParameter.LINE_STYLE,
+					gpxFile.getLineStyleTypeName())
 
 			GpxParameter.SHOW_START_FINISH -> {
 				setParameter(

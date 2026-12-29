@@ -1,11 +1,9 @@
 package net.osmand.plus.exploreplaces
 
 import android.animation.ValueAnimator
-import android.os.AsyncTask.Status.RUNNING
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.util.Pair
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -23,8 +21,6 @@ import net.osmand.CallbackWithObject
 import net.osmand.Location
 import net.osmand.PlatformUtil
 import net.osmand.data.Amenity
-import net.osmand.data.MapObject
-import net.osmand.data.PointDescription
 import net.osmand.map.IMapLocationListener
 import net.osmand.plus.AppInitializeListener
 import net.osmand.plus.AppInitializer
@@ -36,6 +32,7 @@ import net.osmand.plus.R
 import net.osmand.plus.activities.MapActivity
 import net.osmand.plus.base.BaseFullScreenFragment
 import net.osmand.plus.helpers.AndroidUiHelper
+import net.osmand.plus.mapcontextmenu.MenuController.MenuState
 import net.osmand.plus.plugins.PluginsHelper
 import net.osmand.plus.poi.PoiUIFilter
 import net.osmand.plus.search.listitems.QuickSearchListItem
@@ -119,16 +116,31 @@ class ExplorePlacesFragment : BaseFullScreenFragment(), ExplorePlacesAdapter.Exp
 
 	fun onBackPress(): Boolean {
 		if (bottomSheetBehavior?.state == STATE_HIDDEN || (!isPortrait && !isLandScapeVisible())) {
-			return if (mapActivity?.contextMenu?.isVisible == true) {
-				mapActivity?.contextMenu?.hideMenus()
-				true
-			} else {
-				false
-			}
+			return onContextMenuBackPressed()
 		} else {
 			hideList()
 			return true
 		}
+	}
+
+	private fun onContextMenuBackPressed(): Boolean {
+		val contextMenu = mapActivity?.contextMenu ?: return false
+		if (contextMenu.isVisible) {
+			if (!contextMenu.isClosable) {
+				contextMenu.hide()
+			} else if (contextMenu.currentMenuState != MenuState.HEADER_ONLY && !contextMenu.isLandscapeLayout) {
+				contextMenu.openMenuHeaderOnly()
+			} else {
+				contextMenu.close()
+			}
+			return true
+		}
+		val multiSelectionMenu = contextMenu.multiSelectionMenu
+		if (multiSelectionMenu != null && multiSelectionMenu.isVisible) {
+			multiSelectionMenu.hide()
+			return true
+		}
+		return false
 	}
 
 	override fun onCreateView(
@@ -201,6 +213,20 @@ class ExplorePlacesFragment : BaseFullScreenFragment(), ExplorePlacesAdapter.Exp
 		recyclerView?.adapter = adapter
 		recyclerView?.setEmptyView(view.findViewById(R.id.empty_view))
 		searchItems?.let { adapter?.setItems(it) }
+	}
+
+	fun setSearchItems(items: List<QuickSearchListItem>) {
+		stopConvertAmenitiesTask()
+		searchItems = items
+		if (view != null) {
+			showItems(items)
+		}
+	}
+
+	private fun showItems(items: List<QuickSearchListItem>) {
+		adapter?.setItems(items)
+		updateBottomSheetHeight()
+		updateMapControls()
 	}
 
 	private fun buildZoomButtons(view: View) {
@@ -287,9 +313,7 @@ class ExplorePlacesFragment : BaseFullScreenFragment(), ExplorePlacesAdapter.Exp
 
 			val callback = CallbackWithObject<List<QuickSearchListItem>> { result ->
 				if (isAdded) {
-					adapter?.setItems(result)
-					updateBottomSheetHeight()
-					updateMapControls()
+					showItems(result)
 				}
 				true
 			}
@@ -307,8 +331,9 @@ class ExplorePlacesFragment : BaseFullScreenFragment(), ExplorePlacesAdapter.Exp
 		}
 	}
 
+	@Suppress("DEPRECATION") // AsyncTask, needs migration
 	private fun stopConvertAmenitiesTask() {
-		if (convertAmenitiesTask?.status == RUNNING) {
+		if (convertAmenitiesTask?.status == android.os.AsyncTask.Status.RUNNING) {
 			convertAmenitiesTask?.cancel(false)
 		}
 	}
@@ -365,7 +390,7 @@ class ExplorePlacesFragment : BaseFullScreenFragment(), ExplorePlacesAdapter.Exp
 
 	private fun updateAdapter() {
 		app.runInUIThreadAndCancelPrevious(REFRESH_UI_ID, {
-			adapter?.notifyDataSetChanged()
+			adapter?.updateLocationAllItems()
 		}, 0)
 	}
 
@@ -379,27 +404,9 @@ class ExplorePlacesFragment : BaseFullScreenFragment(), ExplorePlacesAdapter.Exp
 		}, LIST_UPDATE_PERIOD.toLong())
 	}
 
-	private fun showPointInContextMenu(searchResult: SearchResult) {
-		mapActivity?.apply {
-			val contextMenuLayer = mapLayers.contextMenuLayer
-			val poiMapLayer = mapLayers.poiMapLayer
-			val objectLocation = (searchResult.`object` as? MapObject)?.location
-			val location = searchResult.location ?: objectLocation ?: return
-			val pointDescriptionObject: Pair<PointDescription, Any> =
-				QuickSearchListItem.getPointDescriptionObject(app, searchResult)
-			val menuObject = pointDescriptionObject.second ?: searchResult.`object`
-			val provider = if (menuObject is Amenity) poiMapLayer else null
-			contextMenuLayer.showContextMenu(
-				location,
-				pointDescriptionObject.first,
-				menuObject,
-				provider)
-		}
-	}
-
 	override fun onExploreItemClicked(searchResult: SearchResult) {
 		mapActivity?.let {
-			showPointInContextMenu(searchResult)
+			it.mapLayers.contextMenuLayer.showContextMenu(searchResult)
 			hideList()
 		}
 	}
@@ -559,4 +566,6 @@ class ExplorePlacesFragment : BaseFullScreenFragment(), ExplorePlacesAdapter.Exp
 			}
 		}
 	}
+
+	override fun getAnalyticsScreen() = "explore_places"
 }

@@ -34,6 +34,8 @@ public class MapDisplayPositionManager implements ViewportListener {
 	private PointF actualMapRatio;
 	private float customMapRatioX;
 	private float customMapRatioY;
+	@Nullable
+	private Object customMapRatioOwner;
 	private boolean shiftedX;
 
 	@Nullable
@@ -52,6 +54,15 @@ public class MapDisplayPositionManager implements ViewportListener {
 		return actualMapRatio;
 	}
 
+	/**
+	 * @return the part of the map that the covered screen rects leave visible, in map view pixels, or null
+	 * when the map position is not projected into it.
+	 */
+	@Nullable
+	public Rect getVisibleMapRect() {
+		return visibleMapRect != null ? new Rect(visibleMapRect) : null;
+	}
+
 	public boolean hasCustomMapRatio() {
 		return customMapRatioX != 0 || customMapRatioY != 0;
 	}
@@ -60,7 +71,18 @@ public class MapDisplayPositionManager implements ViewportListener {
 		setCustomMapRatio(0, 0);
 	}
 
+	public void restoreMapRatio(@NonNull Object owner) {
+		if (customMapRatioOwner == owner) {
+			restoreMapRatio();
+		}
+	}
+
 	public void setCustomMapRatio(float ratioX, float ratioY) {
+		setCustomMapRatio(ratioX, ratioY, null);
+	}
+
+	public void setCustomMapRatio(float ratioX, float ratioY, @Nullable Object owner) {
+		customMapRatioOwner = owner;
 		customMapRatioX = ratioX;
 		customMapRatioY = ratioY;
 		updateMapDisplayPosition();

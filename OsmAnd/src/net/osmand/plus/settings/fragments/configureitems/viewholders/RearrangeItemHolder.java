@@ -169,13 +169,15 @@ public class RearrangeItemHolder extends ViewHolder implements UnmovableItem {
 			case MAP_CONTEXT_MENU_AUDIO_NOTE:
 			case MAP_CONTEXT_MENU_VIDEO_NOTE:
 			case MAP_CONTEXT_MENU_PHOTO_NOTE:
-				return R.string.audionotes_plugin_name;
+				return R.string.shared_string_media;
 			case CONTOUR_LINES:
 			case TERRAIN_ID:
 				return R.string.srtm_plugin_name;
 			case OSM_NOTES:
 			case OSM_EDITS:
 			case MAP_CONTEXT_MENU_CREATE_POI:
+			case MAP_CONTEXT_MENU_COPY_POI:
+			case MAP_CONTEXT_MENU_PASTE_POI:
 			case MAP_CONTEXT_MENU_MODIFY_OSM_NOTE:
 			case MAP_CONTEXT_MENU_OPEN_OSM_NOTE:
 				return R.string.osm_editing_plugin_name;

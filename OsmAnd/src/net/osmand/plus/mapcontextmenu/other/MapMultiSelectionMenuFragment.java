@@ -326,7 +326,7 @@ public class MapMultiSelectionMenuFragment extends BaseNestedFragment
 			} else {
 				FragmentManager manager = mapActivity.getSupportFragmentManager();
 				if (!manager.isStateSaved()) {
-					manager.popBackStack();
+					manager.popBackStack(TAG, FragmentManager.POP_BACK_STACK_INCLUSIVE);
 				}
 			}
 		});
@@ -370,5 +370,10 @@ public class MapMultiSelectionMenuFragment extends BaseNestedFragment
 					.addToBackStack(TAG)
 					.commitAllowingStateLoss();
 		}
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "map_multi_selection_menu";
 	}
 }

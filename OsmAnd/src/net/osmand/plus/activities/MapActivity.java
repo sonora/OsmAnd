@@ -9,7 +9,6 @@ import static net.osmand.plus.search.ShowQuickSearchMode.CURRENT;
 import static net.osmand.plus.settings.enums.ThemeUsageContext.MAP;
 import static net.osmand.plus.views.AnimateDraggingMapThread.TARGET_NO_ROTATION;
 
-import android.Manifest;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -27,9 +26,9 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.ProgressBar;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.core.app.ActivityCompat;
 import androidx.core.view.GravityCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
@@ -65,7 +64,6 @@ import net.osmand.plus.chooseplan.TripltekPromoFragment;
 import net.osmand.plus.configmap.ConfigureMapFragment;
 import net.osmand.plus.dashboard.DashboardOnMap;
 import net.osmand.plus.dialogs.WhatsNewDialogFragment;
-import net.osmand.plus.download.DownloadActivity;
 import net.osmand.plus.download.DownloadIndexesThread.DownloadEvents;
 import net.osmand.plus.download.DownloadValidationManager;
 import net.osmand.plus.exploreplaces.ExplorePlacesFragment;
@@ -97,6 +95,7 @@ import net.osmand.plus.plugins.PluginsHelper;
 import net.osmand.plus.plugins.accessibility.MapAccessibilityActions;
 import net.osmand.plus.plugins.audionotes.AudioVideoNoteRecordingMenu;
 import net.osmand.plus.routepreparationmenu.MapRouteInfoMenu;
+import net.osmand.plus.routepreparationmenu.MapRouteInfoMenuFragment;
 import net.osmand.plus.routing.IRouteInformationListener;
 import net.osmand.plus.routing.RouteCalculationProgressListener;
 import net.osmand.plus.routing.RouteService;
@@ -107,6 +106,8 @@ import net.osmand.plus.search.dialogs.QuickSearchDialogFragment;
 import net.osmand.plus.settings.backend.ApplicationMode;
 import net.osmand.plus.settings.backend.OsmAndAppCustomization.OsmAndAppCustomizationListener;
 import net.osmand.plus.settings.datastorage.SharedStorageWarningFragment;
+import net.osmand.plus.settings.datastorage.StorageMigrationFragment;
+import net.osmand.plus.settings.datastorage.StorageUnavailableBottomSheet;
 import net.osmand.plus.settings.enums.PanelBackgroundMode;
 import net.osmand.plus.settings.enums.ScreenLayoutMode;
 import net.osmand.plus.settings.fragments.BaseSettingsFragment;
@@ -177,6 +178,8 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 	private ExtendedMapActivity extendedMapActivity;
 
 	private LockHelper lockHelper;
+	@Nullable
+	private Boolean showWhenLocked;
 	private ImportHelper importHelper;
 	private IntentHelper intentHelper;
 	private MapScrollHelper mapScrollHelper;
@@ -194,6 +197,25 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 	private DrawerLayout drawerLayout;
 	private boolean drawerDisabled;
 
+	private final OnBackPressedCallback mapBackPressedCallback = new OnBackPressedCallback(false) {
+		@Override
+		public void handleOnBackPressed() {
+			handleMapBackPressed();
+		}
+	};
+	private final FragmentManager.FragmentLifecycleCallbacks fragmentLifecycleCallbacks =
+			new FragmentManager.FragmentLifecycleCallbacks() {
+				@Override
+				public void onFragmentStarted(@NonNull FragmentManager fm, @NonNull Fragment f) {
+					registerMapBackPressedCallback();
+				}
+
+				@Override
+				public void onFragmentResumed(@NonNull FragmentManager fm, @NonNull Fragment f) {
+					registerMapBackPressedCallback();
+				}
+			};
+
 	private boolean mIsDestroyed;
 	private boolean pendingPause;
 	private Timer splashScreenTimer;
@@ -208,9 +230,16 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 		}
 	};
 
-	private final StateChangedListener<Boolean> useSystemScreenTimeoutListener = new StateChangedListener<Boolean>() {
+	private final StateChangedListener<Boolean> lockScreenSettingListener = new StateChangedListener<Boolean>() {
 		@Override
 		public void stateChanged(Boolean change) {
+			app.runInUIThread(() -> changeKeyguardFlags());
+		}
+	};
+
+	private final StateChangedListener<Integer> turnScreenOnTimeListener = new StateChangedListener<Integer>() {
+		@Override
+		public void stateChanged(Integer change) {
 			app.runInUIThread(() -> changeKeyguardFlags());
 		}
 	};
@@ -218,10 +247,7 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 	private final StateChangedListener<Boolean> pinchZoomMagnificationListener = new StateChangedListener<Boolean>() {
 		@Override
 		public void stateChanged(Boolean enabled) {
-			app.runInUIThread(() -> {
-				OsmandMapTileView mapView = getMapView();
-				mapView.setPinchZoomMagnificationEnabled(enabled);
-			});
+			app.runInUIThread(() -> updatePinchZoomMagnification());
 		}
 	};
 	private KeyEventHelper keyEventHelper;
@@ -236,6 +262,12 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 		supportRequestWindowFeature(Window.FEATURE_NO_TITLE);
 		setRequestedOrientation(AndroidUiHelper.getScreenOrientation(this));
 		super.onCreate(savedInstanceState);
+		if (savedInstanceState == null && IntentHelper.openInOwnTask(this)) {
+			return;
+		}
+		registerMapBackPressedCallback();
+		getSupportFragmentManager().registerFragmentLifecycleCallbacks(fragmentLifecycleCallbacks, true);
+		getSupportFragmentManager().addOnBackStackChangedListener(this::updateBackPressedCallbackState);
 
 		lockHelper = app.getLockHelper();
 		mapScrollHelper = new MapScrollHelper(app);
@@ -259,8 +291,8 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 
 		InsetsUtils.processInsets(this, findViewById(R.id.drawer_layout), null, false);
 
-		if (WhatsNewDialogFragment.shouldShowDialog(app)) {
-			boolean showed = WhatsNewDialogFragment.showInstance(getSupportFragmentManager());
+		if (app.getUnavailableStorageDirectoryAtStartup() == null && WhatsNewDialogFragment.shouldShowDialog(app)) {
+			boolean showed = WhatsNewDialogFragment.showInstance(getSupportFragmentManager(), app);
 			if (showed) {
 				SecondSplashScreenFragment.SHOW = false;
 			}
@@ -275,6 +307,7 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 
 		intentHelper = new IntentHelper(this);
 		intentHelper.parseLaunchIntents();
+		app.getBackupHelper().getRestoreKey().onAppOpened();
 
 		OsmandMapTileView mapView = getMapView();
 
@@ -318,6 +351,17 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 		mapView.refreshMap(true);
 
 		drawerLayout = findViewById(R.id.drawer_layout);
+		drawerLayout.addDrawerListener(new DrawerLayout.SimpleDrawerListener() {
+			@Override
+			public void onDrawerOpened(@NonNull View drawerView) {
+				updateBackPressedCallbackState();
+			}
+
+			@Override
+			public void onDrawerClosed(@NonNull View drawerView) {
+				updateBackPressedCallbackState();
+			}
+		});
 		mapViewWithLayers = findViewById(R.id.map_view_with_layers);
 
 		checkAppInitialization();
@@ -521,6 +565,7 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 		super.onNewIntent(intent);
 		setIntent(intent);
 
+		fragmentsHelper.onNewIntent(intent);
 		importHelper.setUiActivity(this);
 		if (!intentHelper.parseLaunchIntents()) {
 			intentHelper.parseContentIntent();
@@ -533,44 +578,102 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 		super.startActivity(intent);
 	}
 
-	@Override
-	public void onBackPressed() {
-		if (dashboardOnMap.onBackPressed()) {
-			return;
+	private void handleMapBackPressed() {
+		try {
+			if (dashboardOnMap.onBackPressed()) {
+				return;
+			}
+			if (drawerLayout != null && drawerLayout.isDrawerOpen(GravityCompat.START)) {
+				closeDrawer();
+				return;
+			}
+			if (getMapLayers().getContextMenuLayer().isInAddGpxPointMode()) {
+				quitAddGpxPointMode();
+			}
+			int backStackEntryCount = getSupportFragmentManager().getBackStackEntryCount();
+			if (backStackEntryCount == 0 && launchPrevActivityIntent()) {
+				return;
+			}
+			ExplorePlacesFragment explorePlacesFragment = fragmentsHelper.getExplorePlacesFragment();
+			if (explorePlacesFragment != null) {
+				if (!explorePlacesFragment.onBackPress()) {
+					fragmentsHelper.closeExplore();
+					fragmentsHelper.showQuickSearch(CURRENT, false);
+				}
+				return;
+			}
+			QuickSearchDialogFragment quickSearchFragment = fragmentsHelper.getQuickSearchDialogFragment();
+			if ((backStackEntryCount == 0 || mapContextMenu.isVisible()) && quickSearchFragment != null
+					&& quickSearchFragment.isSearchHidden()) {
+				fragmentsHelper.showQuickSearch(ShowQuickSearchMode.CURRENT, false);
+				return;
+			}
+			if (mapContextMenu.isVisible()) {
+				MenuController menuController = mapContextMenu.getMenuController();
+				if (menuController != null && menuController.hasBackAction()) {
+					mapContextMenu.backToolbarAction(menuController);
+					return;
+				}
+			}
+			performDefaultBackNavigation();
+		} finally {
+			updateBackPressedCallbackState();
+		}
+	}
+
+	/**
+	 * Equivalent of super.onBackPressed() in the former override: passes Back on to the fragments,
+	 * the back stack or the system while this callback is disabled, so it cannot handle it twice.
+	 */
+	private void performDefaultBackNavigation() {
+		mapBackPressedCallback.setEnabled(false);
+		getOnBackPressedDispatcher().onBackPressed();
+	}
+
+	/**
+	 * Keeps the map callback above callbacks registered by fragments, so Back is handled in the same
+	 * order as by the former onBackPressed() override: map overlays first, then fragments and the back stack.
+	 */
+	private void registerMapBackPressedCallback() {
+		mapBackPressedCallback.remove();
+		getOnBackPressedDispatcher().addCallback(this, mapBackPressedCallback);
+	}
+
+	/**
+	 * The callback must be enabled before the Back gesture starts, otherwise the system handles it
+	 * with the predictive animation; it is enabled only while handleMapBackPressed() has something to do.
+	 */
+	public void updateBackPressedCallbackState() {
+		mapBackPressedCallback.setEnabled(shouldInterceptMapBack());
+	}
+
+	private boolean shouldInterceptMapBack() {
+		if (dashboardOnMap.isVisible()) {
+			return true;
 		}
 		if (drawerLayout != null && drawerLayout.isDrawerOpen(GravityCompat.START)) {
-			closeDrawer();
-			return;
+			return true;
 		}
 		if (getMapLayers().getContextMenuLayer().isInAddGpxPointMode()) {
-			quitAddGpxPointMode();
+			return true;
 		}
 		int backStackEntryCount = getSupportFragmentManager().getBackStackEntryCount();
-		if (backStackEntryCount == 0 && launchPrevActivityIntent()) {
-			return;
+		if (backStackEntryCount == 0 && prevActivityIntent != null) {
+			return true;
 		}
-		ExplorePlacesFragment explorePlacesFragment = fragmentsHelper.getExplorePlacesFragment();
-		if (explorePlacesFragment != null) {
-			if (!explorePlacesFragment.onBackPress()) {
-				fragmentsHelper.closeExplore();
-				fragmentsHelper.showQuickSearch(CURRENT, false);
-			}
-			return;
+		if (fragmentsHelper.getExplorePlacesFragment() != null) {
+			return true;
 		}
 		QuickSearchDialogFragment quickSearchFragment = fragmentsHelper.getQuickSearchDialogFragment();
 		if ((backStackEntryCount == 0 || mapContextMenu.isVisible()) && quickSearchFragment != null
 				&& quickSearchFragment.isSearchHidden()) {
-			fragmentsHelper.showQuickSearch(ShowQuickSearchMode.CURRENT, false);
-			return;
+			return true;
 		}
 		if (mapContextMenu.isVisible()) {
 			MenuController menuController = mapContextMenu.getMenuController();
-			if (menuController != null && menuController.hasBackAction()) {
-				mapContextMenu.backToolbarAction(menuController);
-				return;
-			}
+			return menuController != null && menuController.hasBackAction();
 		}
-		super.onBackPressed();
+		return false;
 	}
 
 	public boolean launchPrevActivityIntent() {
@@ -578,6 +681,7 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 			prevActivityIntent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
 			AndroidUtils.startActivityIfSafe(this, prevActivityIntent);
 			prevActivityIntent = null;
+			updateBackPressedCallbackState();
 			return true;
 		}
 		return false;
@@ -605,6 +709,8 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 			return;
 		}
 		RestartActivity.showRestartDialogIfNeeded(this);
+		// Covers state restored before the first gesture, e.g. a drawer reopened by onRestoreInstanceState.
+		updateBackPressedCallbackState();
 
 		importHelper.setUiActivity(this);
 		app.getLocationProvider().ensureLatestLocation();
@@ -623,13 +729,24 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 		}
 		dashboardOnMap.updateLocation(true, true, false);
 
-		if (!dashboardOnMap.isVisible()) {
+		boolean storageUnavailable = app.getUnavailableStorageDirectoryAtStartup() != null;
+		boolean migrationVisible = StorageMigrationFragment.isSharedStorageMigrationShowing(fragmentsHelper);
+		boolean migrationRequired = !migrationVisible && SharedStorageWarningFragment.dialogShowRequired(app);
+		if (storageUnavailable) {
+			SecondSplashScreenFragment.SHOW = false;
+			if (!migrationRequired && !migrationVisible
+					&& fragmentManager.findFragmentByTag(SettingsScreenType.DATA_STORAGE.fragmentName) == null
+					&& (MapPermissionsResultCallback.permissionDone || !permissionsResultCallback.permissionAsked)
+					&& !permissionsResultCallback.requestStoragePermissionIfNeeded()) {
+				StorageUnavailableBottomSheet.showIfNeeded(fragmentManager);
+			}
+		} else if (!dashboardOnMap.isVisible()) {
 			if (RenderInitErrorBottomSheet.shouldShow(app)) {
 				SecondSplashScreenFragment.SHOW = false;
 				RenderInitErrorBottomSheet.showInstance(fragmentManager);
 			} else if (CrashBottomSheetDialogFragment.shouldShow(settings, this)) {
 				SecondSplashScreenFragment.SHOW = false;
-				CrashBottomSheetDialogFragment.showInstance(fragmentManager);
+				CrashBottomSheetDialogFragment.showInstance(app, fragmentManager);
 			} else if (RateUsHelper.shouldShowRateDialog(app)) {
 				SecondSplashScreenFragment.SHOW = false;
 				RateUsHelper.showRateDialog(this);
@@ -645,9 +762,9 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 			}
 		}
 
-		boolean showStorageMigrationScreen = false;
+		boolean showStorageMigrationScreen = migrationVisible;
 		if (fragmentsHelper.getFragment(WhatsNewDialogFragment.TAG) == null || WhatsNewDialogFragment.wasNotShown()) {
-			if (fragmentsHelper.getFragment(SharedStorageWarningFragment.TAG) == null && SharedStorageWarningFragment.dialogShowRequired(app)) {
+			if (migrationRequired) {
 				showStorageMigrationScreen = true;
 				SecondSplashScreenFragment.SHOW = false;
 				SharedStorageWarningFragment.showInstance(getSupportFragmentManager(), true);
@@ -671,7 +788,7 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 				settings.executePreservingPrefTimestamp(prevAppMode, () -> {
 					settings.setLastKnownMapRotation(prevAppMode, getMapRotateTarget());
 					if (!app.getOsmandMap().getMapView().getAnimatedDraggingThread().isAnimating()) {
-						settings.setLastKnownMapElevation(prevAppMode, getMapElevationAngle());
+						app.getOsmandMap().saveLastKnownMapElevation(prevAppMode);
 					}
 				});
 				updateApplicationModeSettings();
@@ -728,7 +845,7 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 
 		routingHelper.addListener(this);
 		app.getMapMarkersHelper().addListener(this);
-		app.getAutoBackupHelper().requestAutoBackup();
+		app.getAutoBackupHelper().requestAutoBackupOnResume();
 
 		if (System.currentTimeMillis() - time > 50) {
 			LOG.error("onResume for MapActivity took " + (System.currentTimeMillis() - time) + " ms");
@@ -739,37 +856,25 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 		if (intent != null && intent.hasExtra(FirstUsageWizardFragment.SHOW_OSMAND_WELCOME_SCREEN)) {
 			showOsmAndWelcomeScreen = intent.getBooleanExtra(FirstUsageWizardFragment.SHOW_OSMAND_WELCOME_SCREEN, true);
 		}
-		boolean showWelcomeScreen = ((app.getAppInitializer().isFirstTime() && Version.isDeveloperVersion(app)) || !app.getResourceManager().isAnyMapInstalled())
+		boolean showWelcomeScreen = !storageUnavailable && ((app.getAppInitializer().isFirstTime() && Version.isDeveloperVersion(app)) || !app.getResourceManager().isAnyMapInstalled())
 				&& settings.SHOW_OSMAND_WELCOME_SCREEN.get()
 				&& showOsmAndWelcomeScreen && !showStorageMigrationScreen;
 
-		if (!showWelcomeScreen && !MapPermissionsResultCallback.permissionDone && !app.getAppInitializer().isFirstTime()) {
-			if (!permissionsResultCallback.permissionAsked) {
-				if (app.isExternalStorageDirectoryReadOnly() && !showStorageMigrationScreen
-						&& fragmentManager.findFragmentByTag(SharedStorageWarningFragment.TAG) == null
-						&& fragmentManager.findFragmentByTag(SettingsScreenType.DATA_STORAGE.fragmentName) == null) {
-					if (AndroidUtils.hasPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
-						Bundle args = new Bundle();
-						args.putBoolean(FIRST_USAGE, true);
-						BaseSettingsFragment.showInstance(this, SettingsScreenType.DATA_STORAGE, null, args, null);
-					} else {
-						ActivityCompat.requestPermissions(this,
-								new String[] {Manifest.permission.WRITE_EXTERNAL_STORAGE},
-								DownloadActivity.PERMISSIONS_REQUEST_WRITE_EXTERNAL_STORAGE);
-					}
+		if (!showWelcomeScreen && !app.getAppInitializer().isFirstTime()
+				&& !MapPermissionsResultCallback.permissionDone && permissionsResultCallback.permissionAsked) {
+			if (permissionsResultCallback.permissionGranted) {
+				if (storageUnavailable) {
+					StorageUnavailableBottomSheet.acknowledgeForSession();
 				}
-			} else {
-				if (permissionsResultCallback.permissionGranted) {
-					RestartActivity.doRestart(this, getString(R.string.storage_permission_restart_is_required));
-				} else if (fragmentManager.findFragmentByTag(SettingsScreenType.DATA_STORAGE.fragmentName) == null) {
-					Bundle args = new Bundle();
-					args.putBoolean(FIRST_USAGE, true);
-					BaseSettingsFragment.showInstance(this, SettingsScreenType.DATA_STORAGE, null, args, null);
-				}
-				permissionsResultCallback.permissionAsked = false;
-				permissionsResultCallback.permissionGranted = false;
-				MapPermissionsResultCallback.permissionDone = true;
+				RestartActivity.doRestart(this, getString(R.string.storage_permission_restart_is_required));
+			} else if (fragmentManager.findFragmentByTag(SettingsScreenType.DATA_STORAGE.fragmentName) == null) {
+				Bundle args = new Bundle();
+				args.putBoolean(FIRST_USAGE, true);
+				BaseSettingsFragment.showInstance(this, SettingsScreenType.DATA_STORAGE, null, args, null);
 			}
+			permissionsResultCallback.permissionAsked = false;
+			permissionsResultCallback.permissionGranted = false;
+			MapPermissionsResultCallback.permissionDone = true;
 		}
 		if (isDrawerAvailable()) {
 			enableDrawer();
@@ -779,7 +884,7 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 
 		if (showWelcomeScreen && FirstUsageWizardFragment.showInstance(this)) {
 			SecondSplashScreenFragment.SHOW = false;
-		} else if (SendAnalyticsBottomSheetDialogFragment.shouldShowDialog(app)) {
+		} else if (!storageUnavailable && SendAnalyticsBottomSheetDialogFragment.shouldShowDialog(app)) {
 			SendAnalyticsBottomSheetDialogFragment.showInstance(app, fragmentManager, null);
 		}
 		if (fragmentsHelper.isFirstScreenShowing() && (!settings.SHOW_OSMAND_WELCOME_SCREEN.get() || !showOsmAndWelcomeScreen)) {
@@ -804,7 +909,9 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 		}
 
 		settings.MAP_SCREEN_ORIENTATION.addListener(mapScreenOrientationSettingListener);
-		settings.USE_SYSTEM_SCREEN_TIMEOUT.addListener(useSystemScreenTimeoutListener);
+		settings.USE_SYSTEM_SCREEN_TIMEOUT.addListener(lockScreenSettingListener);
+		settings.TURN_SCREEN_ON_POWER_BUTTON.addListener(lockScreenSettingListener);
+		settings.TURN_SCREEN_ON_TIME_INT.addListener(turnScreenOnTimeListener);
 		settings.ACCESSIBILITY_PINCH_ZOOM_MAGNIFICATION.addListener(pinchZoomMagnificationListener);
 
 		extendedMapActivity.onResume(this);
@@ -825,6 +932,7 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 		}
 	}
 
+	@Override
 	public void setKeepScreenOn(boolean keepScreenOn) {
 		if (mapViewWithLayers != null) {
 			mapViewWithLayers.setKeepScreenOn(keepScreenOn);
@@ -1040,6 +1148,9 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 	@Override
 	protected void onDestroy() {
 		super.onDestroy();
+		if (intentHelper == null) {
+			return; // finished in onCreate, see IntentHelper.openInOwnTask()
+		}
 		destroyProgressBarForRouting();
 		getMapActions().setMapActivity(null);
 		getMapLayers().setMapActivity(null);
@@ -1115,7 +1226,9 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 
 	private void onPauseActivity() {
 		settings.MAP_SCREEN_ORIENTATION.removeListener(mapScreenOrientationSettingListener);
-		settings.USE_SYSTEM_SCREEN_TIMEOUT.removeListener(useSystemScreenTimeoutListener);
+		settings.USE_SYSTEM_SCREEN_TIMEOUT.removeListener(lockScreenSettingListener);
+		settings.TURN_SCREEN_ON_POWER_BUTTON.removeListener(lockScreenSettingListener);
+		settings.TURN_SCREEN_ON_TIME_INT.removeListener(turnScreenOnTimeListener);
 		settings.ACCESSIBILITY_PINCH_ZOOM_MAGNIFICATION.removeListener(pinchZoomMagnificationListener);
 		if (!app.getRoutingHelper().isRouteWasFinished()) {
 			DestinationReachedFragment.resetShownState();
@@ -1153,7 +1266,7 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 		settings.setLastKnownMapZoom(mapView.getZoom());
 		settings.setLastKnownMapZoomFloatPart(mapView.getZoomFloatPart());
 		settings.setLastKnownMapRotation(mapView.getRotate());
-		settings.setLastKnownMapElevation(mapView.getElevationAngle());
+		app.getOsmandMap().saveLastKnownMapElevation(settings.getApplicationMode());
 		settings.MAP_ACTIVITY_ENABLED = false;
 		LOG.info(">>>> MAP_ACTIVITY_ENABLED = false");
 
@@ -1180,7 +1293,7 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 
 		OsmandMapTileView mapView = getMapView();
 		
-		mapView.setPinchZoomMagnificationEnabled(settings.ACCESSIBILITY_PINCH_ZOOM_MAGNIFICATION.get());
+		updatePinchZoomMagnification();
 		
 		MapLayers mapLayers = getMapLayers();
 		if (mapLayers.getMapInfoLayer() != null) {
@@ -1208,6 +1321,10 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 		applyScreenOrientation();
 		app.getAppCustomization().updateMapMargins(this);
 		dashboardOnMap.onAppModeChanged();
+	}
+
+	private void updatePinchZoomMagnification() {
+		getMapView().setPinchZoomMagnificationEnabled(settings.ACCESSIBILITY_PINCH_ZOOM_MAGNIFICATION.get());
 	}
 
 	public void updateMapSettings(boolean updateMapRenderer) {
@@ -1355,6 +1472,10 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 
 	public static void clearPrevActivityIntent() {
 		prevActivityIntent = null;
+		MapActivity mapActivity = mapContextMenu.getMapActivity();
+		if (mapActivity != null) {
+			mapActivity.updateBackPressedCallbackState();
+		}
 	}
 
 	@Override
@@ -1463,7 +1584,7 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 		}
 
 		if (event.getAction() == MotionEvent.ACTION_DOWN || event.getAction() == MotionEvent.ACTION_MOVE) {
-			lockHelper.resetLockTimerIfNeeded();
+			lockHelper.onUserInteraction();
 		}
 
 		if (settings.DO_NOT_USE_ANIMATIONS.get()) {
@@ -1599,19 +1720,29 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 	}
 
 	public void changeKeyguardFlags() {
-		boolean enabled = settings.TURN_SCREEN_ON_TIME_INT.get() >= 0;
+		// Never show the map above the lock screen unconditionally here: onStop() turns it off, and as it
+		// decides whether the activity is visible while locked, that makes resume and stop chase each other.
 		boolean keepScreenOn = !settings.USE_SYSTEM_SCREEN_TIMEOUT.get();
-		changeKeyguardFlags(enabled, keepScreenOn);
+		changeKeyguardFlags(lockHelper.shouldShowWhenLocked(), keepScreenOn);
 	}
 
 	private void changeKeyguardFlags(boolean enable, boolean forceKeepScreenOn) {
-		if (enable) {
-			getWindow().setFlags(WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
-					WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED);
-		} else {
-			getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED);
+		// The system keeps setShowWhenLocked() across a relaunch, so a new activity instance always applies it
+		if (showWhenLocked == null || showWhenLocked != enable) {
+			showWhenLocked = enable;
+			updateShowWhenLocked(enable);
 		}
-		setKeepScreenOn(forceKeepScreenOn);
+		lockHelper.setKeepScreenOn(forceKeepScreenOn);
+	}
+
+	private void updateShowWhenLocked(boolean enable) {
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+			// FLAG_DISMISS_KEYGUARD needs no replacement: next to show-when-locked it never dismisses the keyguard
+			setShowWhenLocked(enable);
+		} else {
+			int flags = WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED;
+			getWindow().setFlags(enable ? flags : 0, flags);
+		}
 	}
 
 	@Override
@@ -1661,7 +1792,14 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
 	private void fitCurrentRouteToMap() {
 		boolean portrait = true;
 		int leftBottomPaddingPx = 0;
-		WeakReference<?> fragmentRef = mapRouteInfoMenu.findMenuFragment();
+		WeakReference<MapRouteInfoMenuFragment> menuFragmentRef = mapRouteInfoMenu.findMenuFragment();
+		MapRouteInfoMenuFragment menuFragment = menuFragmentRef != null ? menuFragmentRef.get() : null;
+		// The menu fits the route itself when it moves: fit it the same way, or the two fits
+		// that run after a route calculation leave the route where the later one puts it
+		if (menuFragment != null && menuFragment.fitRouteToMap()) {
+			return;
+		}
+		WeakReference<?> fragmentRef = menuFragmentRef;
 		if (fragmentRef == null) {
 			fragmentRef = mapRouteInfoMenu.findFollowTrackFragment();
 		}

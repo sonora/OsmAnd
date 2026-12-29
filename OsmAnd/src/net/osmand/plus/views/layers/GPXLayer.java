@@ -67,6 +67,7 @@ import net.osmand.plus.views.OsmandMapTileView;
 import net.osmand.plus.views.PointImageDrawable;
 import net.osmand.plus.views.PointImageUtils;
 import net.osmand.plus.views.Renderable.CurrentTrack;
+import net.osmand.plus.views.Renderable.DashedPaths;
 import net.osmand.plus.views.Renderable.RenderableSegment;
 import net.osmand.plus.views.Renderable.StandardTrack;
 import net.osmand.plus.views.corenative.NativeCoreContext;
@@ -87,6 +88,7 @@ import net.osmand.router.RouteSegmentResult;
 import net.osmand.shared.data.KQuadRect;
 import net.osmand.shared.gpx.*;
 import net.osmand.shared.gpx.GpxDbHelper;
+import net.osmand.shared.gpx.enums.GpxLineStyleType;
 import net.osmand.shared.gpx.primitives.TrkSegment;
 import net.osmand.shared.gpx.primitives.WptPt;
 import net.osmand.shared.io.KFile;
@@ -159,6 +161,9 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 	private final ExecutorService parseGpxRouteSingleThreadExecutor = Executors.newSingleThreadExecutor();
 
 	private Map<SelectedGpxFile, Long> visibleGPXFilesMap = new HashMap<>();
+	private final Map<String, TrackDbItems> trackDbItems = new HashMap<>();
+	private int trackDbItemsVersion = -1;
+	private List<SelectedGpxFile> trackDbItemsSelection;
 	private final Map<String, CachedTrack> segmentsCache = new ConcurrentHashMap<>();
 	private final Map<String, Set<TrkSegment>> renderedSegmentsCache = new ConcurrentHashMap<>();
 	private SelectedGpxFile tmpVisibleTrack;
@@ -311,6 +316,13 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 
 	@Override
 	public void onDraw(Canvas canvas, RotatedTileBox tileBox, DrawSettings settings) {
+		LatLon highlightedPoint = trackChartPoints != null ? trackChartPoints.getHighlightedPoint() : null;
+		if (!hasMapRenderer() && highlightedPoint != null && tileBox.getZoom() >= START_ZOOM) {
+			// Drawn over the buffer image, so it stays above favorites and other icons
+			canvas.rotate(-tileBox.getRotate(), tileBox.getCenterPixelX(), tileBox.getCenterPixelY());
+			chartPointsHelper.drawHighlightedPoint(highlightedPoint, canvas, tileBox);
+			canvas.rotate(tileBox.getRotate(), tileBox.getCenterPixelX(), tileBox.getCenterPixelY());
+		}
 	}
 
 	@Override
@@ -363,10 +375,11 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 			mapRendererChanged = false;
 		} else {
 			if (!visibleGPXFiles.isEmpty()) {
-				drawSelectedFilesSegments(canvas, tileBox, visibleGPXFiles, settings);
+				Map<RenderableSegment, DashedPaths> dashedPathsForArrows =
+						drawSelectedFilesSegments(canvas, tileBox, visibleGPXFiles, settings);
 				canvas.rotate(-tileBox.getRotate(), tileBox.getCenterPixelX(), tileBox.getCenterPixelY());
 				drawXAxisPoints(trackChartPoints, canvas, tileBox);
-				drawDirectionArrows(canvas, tileBox, visibleGPXFiles);
+				drawDirectionArrows(canvas, tileBox, visibleGPXFiles, dashedPathsForArrows);
 				drawSelectedFilesSplits(canvas, tileBox, visibleGPXFiles);
 				drawSelectedFilesPoints(canvas, tileBox, visibleGPXFiles);
 				drawSelectedFilesStartEndPoints(canvas, tileBox, visibleGPXFiles);
@@ -426,11 +439,24 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 			if (gpsFilterFragment != null) {
 				selectedGpxFile = gpsFilterFragment.getSelectedGpxFile();
 			}
-			if (selectedGpxFile != null && !selectedGpxFiles.contains(selectedGpxFile)) {
+			if (selectedGpxFile != null && !containsTrack(selectedGpxFiles, selectedGpxFile)) {
 				return selectedGpxFile;
 			}
 		}
 		return null;
+	}
+
+	// Another copy of a track already drawn, such as the one Android Auto's TracksScreen loads, is not drawn again:
+	// the rendered segments are kept per path, so two copies would remove each other's line on every frame
+	private static boolean containsTrack(@NonNull List<SelectedGpxFile> selectedGpxFiles,
+	                                     @NonNull SelectedGpxFile selectedGpxFile) {
+		String path = selectedGpxFile.getGpxFile().getPath();
+		for (SelectedGpxFile file : selectedGpxFiles) {
+			if (file == selectedGpxFile || !Algorithms.isEmpty(path) && path.equals(file.getGpxFile().getPath())) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private void showManyPointsVisibleWarningIfNeeded(long total) {
@@ -555,11 +581,10 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 				List<GpxDisplayGroup> groups = getSplitGroups(selectedGpxFile);
 				if (!Algorithms.isEmpty(groups)) {
 					GpxFile gpxFile = selectedGpxFile.getGpxFile();
-					KFile file = new KFile(gpxFile.getPath());
-					KFile dir = file.getParentFile();
+					TrackDbItems trackItems = getTrackDbItems(gpxFile);
 					boolean selected = isGpxFileSelected(gpxFile);
-					GpxDataItem gpxItem = gpxDbHelper.getItem(file);
-					GpxDirItem dirItem = dir != null ? gpxDbHelper.getGpxDirItem(dir) : null;
+					GpxDataItem gpxItem = trackItems.gpxItem();
+					GpxDirItem dirItem = trackItems.dirItem();
 
 					int color = appearanceHelper.getTrackColor(gpxFile, cachedColor, gpxItem, dirItem, selected);
 					paintInnerRect.setColor(color);
@@ -586,11 +611,10 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 			for (SelectedGpxFile selectedGpxFile : selectedGPXFiles) {
 				GpxFile gpxFile = selectedGpxFile.getGpxFile();
 				String path = gpxFile.getPath();
-				KFile file = new KFile(path);
-				KFile dir = file.getParentFile();
+				TrackDbItems trackItems = getTrackDbItems(gpxFile);
 				boolean selected = isGpxFileSelected(gpxFile);
-				GpxDataItem gpxItem = gpxDbHelper.getItem(file);
-				GpxDirItem dirItem = dir != null ? gpxDbHelper.getGpxDirItem(dir) : null;
+				GpxDataItem gpxItem = trackItems.gpxItem();
+				GpxDirItem dirItem = trackItems.dirItem();
 
 				Gpx3DLinePositionType trackLinePosition = appearanceHelper.getTrackLinePositionType(gpxFile, gpxItem, dirItem, selected);
 				Gpx3DLinePositionType cachedTrackLinePositionType = cachedTracksWith3dLinePosition.get(path);
@@ -616,7 +640,7 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 					changed = true;
 				}
 				if (appearanceHelper.isShowStartFinishForTrack(gpxFile, gpxItem, dirItem, selected)) {
-					List<TrkSegment> segments = selectedGpxFile.getPointsToDisplay();
+					List<TrkSegment> segments = selectedGpxFile.getStartFinishSegments();
 					for (TrkSegment segment : segments) {
 						if (segment.getPoints().size() >= 2) {
 							startFinishPointsCount += 2;
@@ -649,18 +673,17 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 				SplitLabelList splitLabels = new SplitLabelList();
 
 				GpxFile gpxFile = selectedGpxFile.getGpxFile();
-				KFile file = new KFile(gpxFile.getPath());
-				KFile dir = file.getParentFile();
+				TrackDbItems trackItems = getTrackDbItems(gpxFile);
 				boolean selected = isGpxFileSelected(gpxFile);
-				GpxDataItem gpxItem = gpxDbHelper.getItem(file);
-				GpxDirItem dirItem = dir != null ? gpxDbHelper.getGpxDirItem(dir) : null;
+				GpxDataItem gpxItem = trackItems.gpxItem();
+				GpxDirItem dirItem = trackItems.dirItem();
 
 				Track3DStyle track3DStyle = appearanceHelper.getTrack3DStyle(gpxFile, gpxItem, dirItem, selected);
 				Gpx3DLinePositionType trackLinePosition = track3DStyle.getLinePositionType();
 				Gpx3DVisualizationType visualizationType = track3DStyle.getVisualizationType();
 
 				if (appearanceHelper.isShowStartFinishForTrack(gpxFile, gpxItem, dirItem, selected)) {
-					List<TrkSegment> segments = selectedGpxFile.getPointsToDisplay();
+					List<TrkSegment> segments = selectedGpxFile.getStartFinishSegments();
 					for (TrkSegment segment : segments) {
 						if (segment.getPoints().size() >= 2) {
 							WptPt start = segment.getPoints().get(0);
@@ -700,11 +723,13 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 					}
 				}
 				if (!startFinishPoints.isEmpty() || !splitLabels.isEmpty()) {
+					boolean showFinish = !selectedGpxFile.isShowCurrentTrack();
 					GpxAdditionalIconsProvider additionalIconsProvider = new GpxAdditionalIconsProvider(getPointsOrder() - selectedGPXFiles.size() - 800, tileBox.getDensity(),
 							startFinishPoints, startFinishExtraIds, splitLabels,
 							NativeUtilities.createSkImageFromBitmap(startPointImage),
-							NativeUtilities.createSkImageFromBitmap(finishPointImage),
-							NativeUtilities.createSkImageFromBitmap(startAndFinishImage),
+							showFinish ? NativeUtilities.createSkImageFromBitmap(finishPointImage) : SwigUtilities.nullSkImage(),
+							// without a finish, the start icon also stands where the track ends overlap
+							NativeUtilities.createSkImageFromBitmap(showFinish ? startAndFinishImage : startPointImage),
 							startFinishHeights,
 							track3DStyle.getExaggeration());
 					mapRenderer.addSymbolsProvider(additionalIconsProvider);
@@ -720,7 +745,8 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 
 	@Nullable
 	private List<GpxDisplayGroup> getSplitGroups(@NonNull SelectedGpxFile selectedGpxFile) {
-		GpxSplitParams params = gpxDisplayHelper.getGpxSplitParams(selectedGpxFile);
+		GpxDataItem gpxItem = getTrackDbItems(selectedGpxFile.getGpxFile()).gpxItem();
+		GpxSplitParams params = gpxItem != null ? gpxDisplayHelper.getGpxSplitParams(gpxItem) : null;
 		return params != null && params.splitType() != NO_SPLIT ? selectedGpxFile.getSplitGroups(app) : null;
 	}
 
@@ -850,17 +876,17 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 		}
 	}
 
-	private void drawDirectionArrows(Canvas canvas, RotatedTileBox tileBox, List<SelectedGpxFile> selectedGPXFiles) {
+	private void drawDirectionArrows(Canvas canvas, RotatedTileBox tileBox, List<SelectedGpxFile> selectedGPXFiles,
+	                                 Map<RenderableSegment, DashedPaths> dashedPathsForArrows) {
 		if (!tileBox.isZoomAnimated()) {
 			QuadRect correctedQuadRect = getCorrectedQuadRect(tileBox.getLatLonBounds());
 			KQuadRect kCorrectedQuadRect = SharedUtil.kQuadRect(correctedQuadRect);
 			for (SelectedGpxFile selectedGpxFile : selectedGPXFiles) {
 				GpxFile gpxFile = selectedGpxFile.getGpxFile();
-				KFile file = new KFile(gpxFile.getPath());
-				KFile dir = file.getParentFile();
+				TrackDbItems trackItems = getTrackDbItems(gpxFile);
 				boolean selected = isGpxFileSelected(gpxFile);
-				GpxDataItem gpxItem = gpxDbHelper.getItem(file);
-				GpxDirItem dirItem = dir != null ? gpxDbHelper.getGpxDirItem(dir) : null;
+				GpxDataItem gpxItem = trackItems.gpxItem();
+				GpxDirItem dirItem = trackItems.dirItem();
 
 				CachedTrack cachedTrack = getCachedTrack(selectedGpxFile);
 
@@ -888,9 +914,9 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 						? getCachedSegments(selectedGpxFile, scaleType, gradientColorPalette, false)
 						: selectedGpxFile.getPointsToDisplay();
 				for (TrkSegment segment : segments) {
-					if (segment.getRenderer() instanceof RenderableSegment) {
-						((RenderableSegment) segment.getRenderer()).drawGeometry(canvas, tileBox, correctedQuadRect,
-								trackColor, trackWidth, null, true, null, invalidated);
+					if (segment.getRenderer() instanceof RenderableSegment renderableSegment) {
+						renderableSegment.drawDirectionArrows(canvas, tileBox, correctedQuadRect,
+								trackColor, trackWidth, invalidated, dashedPathsForArrows.get(renderableSegment));
 					}
 				}
 			}
@@ -901,14 +927,13 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 		if (tileBox.getZoom() >= START_ZOOM) {
 			for (SelectedGpxFile selectedGpxFile : selectedGPXFiles) {
 				GpxFile gpxFile = selectedGpxFile.getGpxFile();
-				KFile file = new KFile(gpxFile.getPath());
-				KFile dir = file.getParentFile();
+				TrackDbItems trackItems = getTrackDbItems(gpxFile);
 				boolean selected = isGpxFileSelected(gpxFile);
-				GpxDataItem gpxItem = gpxDbHelper.getItem(file);
-				GpxDirItem dirItem = dir != null ? gpxDbHelper.getGpxDirItem(dir) : null;
+				GpxDataItem gpxItem = trackItems.gpxItem();
+				GpxDirItem dirItem = trackItems.dirItem();
 
 				if (appearanceHelper.isShowStartFinishForTrack(gpxFile, gpxItem, dirItem, selected)) {
-					List<TrkSegment> segments = selectedGpxFile.getPointsToDisplay();
+					List<TrkSegment> segments = selectedGpxFile.getStartFinishSegments();
 					for (TrkSegment segment : segments) {
 						if (segment.getPoints().size() >= 2) {
 							WptPt start = segment.getPoints().get(0);
@@ -961,6 +986,7 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 			List<LatLon> fullObjectsLatLon = new ArrayList<>();
 			List<LatLon> smallObjectsLatLon = new ArrayList<>();
 			Map<WptPt, SelectedGpxFile> pointFileMap = new HashMap<>();
+			Map<WptPt, MapMarker> wptMarkers = null;
 			// request to load
 			QuadRect latLonBounds = tileBox.getLatLonBounds();
 			for (SelectedGpxFile g : selectedGPXFiles) {
@@ -975,7 +1001,10 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 						pointFileMap.put(wpt, g);
 						MapMarker marker = null;
 						if (synced) {
-							marker = mapMarkersHelper.getMapMarker(wpt);
+							if (wptMarkers == null) {
+								wptMarkers = mapMarkersHelper.getWptPtMarkers();
+							}
+							marker = wptMarkers.get(wpt);
 							if (marker == null || marker.history && !settings.KEEP_PASSED_MARKERS_ON_MAP.get()) {
 								continue;
 							}
@@ -1017,10 +1046,6 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 					drawBigPoint(canvas, wpt, pointColor, x, y, pair.second, textScale);
 				}
 			}
-			if (trackChartPoints != null && trackChartPoints.getHighlightedPoint() != null) {
-				LatLon highlightedPoint = trackChartPoints.getHighlightedPoint();
-				chartPointsHelper.drawHighlightedPoint(highlightedPoint, canvas, tileBox);
-			}
 			this.fullObjectsLatLon = fullObjectsLatLon;
 			this.smallObjectsLatLon = smallObjectsLatLon;
 			this.pointFileMap = pointFileMap;
@@ -1035,8 +1060,8 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 				if (!Algorithms.objectEquals(highlightedPointLocationCached, highlightedPoint)) {
 					highlightedPointLocationCached = highlightedPoint;
 					setHighlightedPointMarkerLocation(highlightedPoint);
-					setHighlightedPointMarkerVisibility(true);
 				}
+				setHighlightedPointMarkerVisibility(true);
 			} else {
 				setHighlightedPointMarkerVisibility(false);
 			}
@@ -1067,6 +1092,7 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 
 			float textScale = getTextScale();
 			Map<WptPt, SelectedGpxFile> pointFileMap = new HashMap<>();
+			Map<WptPt, MapMarker> wptMarkers = null;
 			for (SelectedGpxFile g : selectedGPXFiles) {
 				int fileColor = getFileColor(g);
 				boolean synced = isSynced(g.getGpxFile());
@@ -1076,7 +1102,10 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 						pointFileMap.put(wpt, g);
 						MapMarker marker = null;
 						if (synced) {
-							marker = mapMarkersHelper.getMapMarker(wpt);
+							if (wptMarkers == null) {
+								wptMarkers = mapMarkersHelper.getWptPtMarkers();
+							}
+							marker = wptMarkers.get(wpt);
 							if (marker == null || marker.history && !settings.KEEP_PASSED_MARKERS_ON_MAP.get()) {
 								continue;
 							}
@@ -1208,11 +1237,12 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 
 			highlightedPointCollection = new MapMarkersCollection();
 			MapMarkerBuilder builder = new MapMarkerBuilder();
-			builder.setBaseOrder(getPointsOrder() - 600);
+			builder.setBaseOrder(chartPointsHelper.getHighlightedPointOrder());
 			builder.setIsAccuracyCircleSupported(false);
 			builder.setIsHidden(true);
 			builder.setPinIcon(NativeUtilities.createSkImageFromBitmap(highlightedPointImage));
 			highlightedPointMarker = builder.buildAndAddToCollection(highlightedPointCollection);
+			highlightedPointLocationCached = null;
 			mapRenderer.addSymbolsProvider(highlightedPointCollection);
 		}
 	}
@@ -1259,33 +1289,39 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 		return visit ? visitedColor : Objects.requireNonNull(o.getColor(fileColor));
 	}
 
-	private void drawSelectedFilesSegments(Canvas canvas, RotatedTileBox tileBox,
-	                                       List<SelectedGpxFile> selectedGPXFiles, DrawSettings settings) {
+	// Returns the dashed paths drawn without a map renderer, the direction arrows are placed on their dashes
+	@NonNull
+	private Map<RenderableSegment, DashedPaths> drawSelectedFilesSegments(Canvas canvas, RotatedTileBox tileBox,
+	                                                                      List<SelectedGpxFile> selectedGPXFiles,
+	                                                                      DrawSettings settings) {
+		Map<RenderableSegment, DashedPaths> dashedPathsForArrows = new HashMap<>();
 		SelectedGpxFile currentTrack = null;
 		int baseOrder = getBaseOrder();
 		for (SelectedGpxFile selectedGpxFile : selectedGPXFiles) {
 			GpxFile gpxFile = selectedGpxFile.getGpxFile();
-			KFile file = new KFile(gpxFile.getPath());
-			KFile dir = file.getParentFile();
-			GpxDataItem gpxItem = gpxDbHelper.getItem(file);
-			GpxDirItem dirItem = dir != null ? gpxDbHelper.getGpxDirItem(dir) : null;
+			TrackDbItems trackItems = getTrackDbItems(gpxFile);
+			GpxDataItem gpxItem = trackItems.gpxItem();
+			GpxDirItem dirItem = trackItems.dirItem();
 			String width = appearanceHelper.getTrackWidth(gpxFile, defaultWidthPref.get(), gpxItem, dirItem);
 			cachedTrackWidth.putIfAbsent(width, null);
 			if (selectedGpxFile.isShowCurrentTrack()) {
 				currentTrack = selectedGpxFile;
 			} else {
-				drawSelectedFileSegments(selectedGpxFile, false, canvas, tileBox, settings, baseOrder);
+				drawSelectedFileSegments(selectedGpxFile, false, canvas, tileBox, settings, baseOrder,
+						dashedPathsForArrows);
 			}
 			baseOrder -= GpxGeometryWay.VECTOR_LINES_RESERVED;
 		}
 		if (currentTrack != null) {
-			drawSelectedFileSegments(currentTrack, true, canvas, tileBox, settings, baseOrder);
+			drawSelectedFileSegments(currentTrack, true, canvas, tileBox, settings, baseOrder,
+					dashedPathsForArrows);
 		}
+		return dashedPathsForArrows;
 	}
 
 	private void drawSelectedFileSegments(SelectedGpxFile selectedGpxFile, boolean currentTrack,
 	                                      Canvas canvas, RotatedTileBox tileBox, DrawSettings settings,
-	                                      int baseOrder) {
+	                                      int baseOrder, Map<RenderableSegment, DashedPaths> dashedPathsForArrows) {
 		boolean hasMapRenderer = hasMapRenderer();
 		GpxFile gpxFile = selectedGpxFile.getGpxFileToDisplay();
 		String gpxFilePath = gpxFile.getPath();
@@ -1295,11 +1331,10 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 			removeSelectedFilesSegments(gpxFilePath);
 			return;
 		}
-		KFile file = new KFile(gpxFile.getPath());
-		KFile dir = file.getParentFile();
+		TrackDbItems trackItems = getTrackDbItems(gpxFile);
 		boolean selected = isGpxFileSelected(gpxFile);
-		GpxDataItem gpxItem = gpxDbHelper.getItem(file);
-		GpxDirItem dirItem = dir != null ? gpxDbHelper.getGpxDirItem(dir) : null;
+		GpxDataItem gpxItem = trackItems.gpxItem();
+		GpxDirItem dirItem = trackItems.dirItem();
 
 		CachedTrack cachedTrack = getCachedTrack(selectedGpxFile);
 		String coloringTypeName = appearanceHelper.getAvailableOrDefaultColoringType(cachedTrack, gpxItem, dirItem, selected);
@@ -1345,16 +1380,21 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 		List<TrkSegment> oldSegments = new ArrayList<>();
 		Set<TrkSegment> renderedSegments = renderedSegmentsCache.get(gpxFilePath);
 		if (renderedSegments != null) {
-			Iterator<TrkSegment> it = renderedSegments.iterator();
-			while (it.hasNext()) {
-				TrkSegment renderedSegment = it.next();
-				if (!segments.contains(renderedSegment)) {
-					if (renderedSegment.getRenderer() instanceof RenderableSegment renderableSegment) {
-						oldSegments.add(renderedSegment);
-					} else {
-						resetSymbolProviders(renderedSegment);
+			// segments.contains for every rendered segment made each frame quadratic in the number of segments;
+			// the drawn segments rarely change, so they go into a set only when some rendered segment is gone
+			if (hasRenderedSegmentsNotIn(segments, renderedSegments)) {
+				Set<TrkSegment> segmentsSet = new HashSet<>(segments);
+				Iterator<TrkSegment> it = renderedSegments.iterator();
+				while (it.hasNext()) {
+					TrkSegment renderedSegment = it.next();
+					if (!segmentsSet.contains(renderedSegment)) {
+						if (renderedSegment.getRenderer() instanceof RenderableSegment renderableSegment) {
+							oldSegments.add(renderedSegment);
+						} else {
+							resetSymbolProviders(renderedSegment);
+						}
+						it.remove();
 					}
-					it.remove();
 				}
 			}
 		} else {
@@ -1400,8 +1440,15 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 					|| mapActivityInvalidated || invalidated || newTsRenderer || !renderedSegments.contains(ts);
 			if (ts.getRenderer() instanceof RenderableSegment renderableSegment) {
 				updated |= renderableSegment.setTrackParams(color, width, coloringType, routeIndoAttribute, colorPalette);
+				boolean lineStyleAvailable = selected && coloringType.isTrackSolid()
+						&& !track3DStyle.getVisualizationType().is3dType();
+				GpxLineStyleType lineStyleType = lineStyleAvailable
+						? appearanceHelper.getLineStyleTypeForTrack(gpxFile, gpxItem, dirItem)
+						: GpxLineStyleType.SOLID;
+				boolean showArrows = appearanceHelper.isShowArrowsForTrack(gpxFile, gpxItem, dirItem, selected);
+				updated |= renderableSegment.setDrawArrows(showArrows);
+				updated |= renderableSegment.setLineStyleType(lineStyleType);
 				if (hasMapRenderer || coloringType.isRouteInfoAttribute()) {
-					boolean showArrows = appearanceHelper.isShowArrowsForTrack(gpxFile, gpxItem, dirItem, selected);
 					if (coloringType.isRouteInfoAttribute()) {
 						updated |= renderableSegment.setRoute(getCachedRouteSegments(cachedTrack, segmentIdx));
 					}
@@ -1410,27 +1457,40 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 						boundsChanged = renderableSegment.updateBounds();
 						updated |= boundsChanged;
 					}
-					updated |= renderableSegment.setDrawArrows(showArrows);
 					updated |= renderableSegment.setTrack3DStyle(track3DStyle);
 					if (updated || !hasMapRenderer) {
-						float[] intervals = null;
-						PathEffect pathEffect = paint.getPathEffect();
-						if (pathEffect instanceof OsmandDashPathEffect) {
-							intervals = ((OsmandDashPathEffect) pathEffect).getIntervals();
-						}
+						float[] intervals = getLineStyleIntervals(lineStyleType, paint.getStrokeWidth(),
+								OsmandDashPathEffect.getIntervals(paint.getPathEffect()));
 						boolean recreateSegments = invalidated || boundsChanged;
 						renderableSegment.drawGeometry(canvas, tileBox, correctedQuadRect, paint.getColor(),
 								paint.getStrokeWidth(), intervals, showArrows, track3DStyle, recreateSegments);
 						renderedSegments.add(ts);
 					}
 				} else {
-					renderableSegment.drawSegment(view.getZoom(), paint, canvas, tileBox);
+					DashedPaths dashedPaths = renderableSegment.drawSegment(view.getZoom(),
+							getLineStylePaint(paint, lineStyleType), canvas, tileBox);
+					if (dashedPaths != null) {
+						dashedPathsForArrows.put(renderableSegment, dashedPaths);
+					}
 				}
 			}
 		}
 		for (TrkSegment oldSegment : oldSegments) {
 			resetSymbolProviders(oldSegment);
 		}
+	}
+
+	// the segments are distinct objects, so every rendered segment is among them exactly when the number of segments
+	// found among the rendered ones equals the number of rendered ones; one pass of hash lookups, no allocation
+	private static boolean hasRenderedSegmentsNotIn(@NonNull List<TrkSegment> segments,
+	                                                @NonNull Set<TrkSegment> renderedSegments) {
+		int found = 0;
+		for (int i = 0; i < segments.size(); i++) {
+			if (renderedSegments.contains(segments.get(i))) {
+				found++;
+			}
+		}
+		return found != renderedSegments.size();
 	}
 
 	@NonNull
@@ -1457,8 +1517,37 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 		return trackWidth != null ? trackWidth : defaultTrackWidth;
 	}
 
+	/**
+	 * Database items and normal selection state of a track, kept until the database items or the selection change:
+	 * {@link GpxDbHelper#getItem} touches the file system, and every visible track is looked up several times a frame.
+	 */
+	@NonNull
+	private TrackDbItems getTrackDbItems(@NonNull GpxFile gpxFile) {
+		int version = gpxDbHelper.getItemsVersion();
+		List<SelectedGpxFile> selection = selectedGpxHelper.getSelectedGPXFiles();
+		if (version != trackDbItemsVersion || selection != trackDbItemsSelection) {
+			trackDbItems.clear();
+			trackDbItemsVersion = version;
+			trackDbItemsSelection = selection;
+		}
+		String path = gpxFile.getPath();
+		TrackDbItems items = trackDbItems.get(path);
+		if (items == null) {
+			KFile file = new KFile(path);
+			KFile dir = file.getParentFile();
+			GpxDataItem gpxItem = gpxDbHelper.getItem(file);
+			GpxDirItem dirItem = dir != null ? gpxDbHelper.getGpxDirItem(dir) : null;
+			items = new TrackDbItems(gpxItem, dirItem, GpxSelectionHelper.isGpxFileSelected(app, gpxFile));
+			trackDbItems.put(path, items);
+		}
+		return items;
+	}
+
+	private record TrackDbItems(@Nullable GpxDataItem gpxItem, @Nullable GpxDirItem dirItem, boolean selected) {
+	}
+
 	private boolean isGpxFileSelected(@NonNull GpxFile gpxFile) {
-		return customObjectsDelegate != null || GpxSelectionHelper.isGpxFileSelected(app, gpxFile);
+		return customObjectsDelegate != null || getTrackDbItems(gpxFile).selected();
 	}
 
 	@NonNull
@@ -1652,7 +1741,7 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 	}
 
 	private void removeCachedUnselectedTracks(List<SelectedGpxFile> selectedGpxFiles) {
-		List<String> selectedTracksPaths = new ArrayList<>();
+		Set<String> selectedTracksPaths = new HashSet<>();
 		for (SelectedGpxFile gpx : selectedGpxFiles) {
 			selectedTracksPaths.add(gpx.getGpxFile().getPath());
 		}
@@ -1942,5 +2031,27 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 			customObjectsDelegate.setCustomMapObjects(gpxFiles);
 			getApplication().getOsmandMap().refreshMap();
 		}
+	}
+
+	@Nullable
+	private float[] getLineStyleIntervals(@NonNull GpxLineStyleType lineStyleType, float strokeWidth,
+	                                      @Nullable float[] defaultIntervals) {
+		float interval = Math.max(strokeWidth, 1f);
+		return switch (lineStyleType) {
+			case SOLID -> defaultIntervals;
+			case DASHED -> new float[] {interval * 0.75f, interval * 1.75f};
+			case DOTTED -> new float[] {0.1f, interval};
+		};
+	}
+
+	@NonNull
+	private Paint getLineStylePaint(@NonNull Paint source, @NonNull GpxLineStyleType lineStyleType) {
+		float[] intervals = getLineStyleIntervals(lineStyleType, source.getStrokeWidth(), null);
+		if (intervals == null) {
+			return source;
+		}
+		Paint paint = new Paint(source);
+		paint.setPathEffect(new OsmandDashPathEffect(intervals, 0));
+		return paint;
 	}
 }

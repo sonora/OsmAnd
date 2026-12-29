@@ -151,6 +151,14 @@ public class RoutePlannerFrontEnd {
 		if (dataObjects.isEmpty()) {
 			ctx.loadTileData(px, py, 14, dataObjects, allowDuplications);
 		}
+		// a boat in open water or a wide channel can be far from any waterway: look farther for water to start
+		// from, the gap to the point is then crossed over open water (see SeaRoutePlanner)
+		if (dataObjects.isEmpty() && ctx.getRouter().getProfile() == net.osmand.shared.routing.GeneralRouterProfile.BOAT) {
+			ctx.loadTileData(px, py, 12, dataObjects, allowDuplications);
+			if (dataObjects.isEmpty()) {
+				ctx.loadTileData(px, py, 10, dataObjects, allowDuplications);
+			}
+		}
 		if (list == null) {
 			list = new ArrayList<BinaryRoutePlanner.RouteSegmentPoint>();
 		}
@@ -504,8 +512,8 @@ public class RoutePlannerFrontEnd {
 		return res;
 	}
 
-	private void calculateRegionsWithAllRoutePoints(RoutingContext ctx, OsmandRegions osmandRegions,
-	                                                LatLon start, List<LatLon> targets) throws IOException {
+	void calculateRegionsWithAllRoutePoints(RoutingContext ctx, OsmandRegions osmandRegions,
+	                                        LatLon start, List<LatLon> targets) throws IOException {
 		Map<String, Integer> regionCounter = new LinkedHashMap<>();
 
 		getRegionsOfPoint(start, regionCounter, osmandRegions);
@@ -763,8 +771,10 @@ public class RoutePlannerFrontEnd {
 						previous.setParentRoute(segment);
 						previous = segment;
 					} else {
-						recalculationEnd = new RouteSegmentPoint(rr.getObject(), rr.getStartPointIndex(), 0);
-						if (Math.abs(rr.getEndPointIndex() - rr.getStartPointIndex()) > 1) {
+						int start = rr.getStartPointIndex();
+						int next = rr.getEndPointIndex() < start || start == rr.getObject().getPointsLength() - 1 ? start - 1 : start + 1;
+						recalculationEnd = new RouteSegmentPoint(rr.getObject(), start, next, 0);
+						if (Math.abs(rr.getEndPointIndex() - start) > 1) {
 							RouteSegment segment = new RouteSegment(rr.getObject(), recalculationEnd.segEnd, rr.getEndPointIndex());
 							recalculationEnd.setParentRoute(segment);
 							previous = segment;
@@ -825,7 +835,7 @@ public class RoutePlannerFrontEnd {
 		if (recalculationEnd != null) {
 			log.info("Native routing use precalculated route");
 			RouteSegment current = recalculationEnd;
-			if (!hasSegment(result, current)) {
+			if (!endsWithSegment(result, current)) {
 				if (TRACE_ROUTING) {
 					log.info("Add recalculationEnd to result = " + current.getRoad() + " " + current.getSegmentStart() + "->" + current.getSegmentEnd());
 				}
@@ -842,15 +852,16 @@ public class RoutePlannerFrontEnd {
 		}
 	}
 
-	private boolean hasSegment(List<RouteSegmentResult> result, RouteSegment current) {
-		for (RouteSegmentResult r : result) {
-			long currentId = r.getObject().id;
-			if (currentId == current.getRoad().id && r.getStartPointIndex() == current.getSegmentStart()
-					&& r.getEndPointIndex() == current.getSegmentEnd()) {
-				return true;
-			}
+	// The join segment is one edge: the route already ends with it if the last segment
+	// runs along the same road to the same point in the same direction.
+	private boolean endsWithSegment(List<RouteSegmentResult> result, RouteSegment segment) {
+		if (result.isEmpty()) {
+			return false;
 		}
-		return false;
+		RouteSegmentResult last = result.get(result.size() - 1);
+		return last.getObject().id == segment.getRoad().id
+				&& last.getEndPointIndex() == segment.getSegmentEnd()
+				&& last.isForwardDirection() == segment.isPositive();
 	}
 
 	private RouteCalcResult searchRouteImpl(final RoutingContext ctx, List<RouteSegmentPoint> points, PrecalculatedRouteDirection routeDirection)

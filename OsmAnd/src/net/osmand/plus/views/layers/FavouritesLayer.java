@@ -44,6 +44,7 @@ import net.osmand.plus.views.layers.MapTextLayer.MapTextProvider;
 import net.osmand.plus.views.layers.base.OsmandMapLayer;
 import net.osmand.plus.views.layers.core.FavoritesTileProvider;
 import net.osmand.util.Algorithms;
+import net.osmand.util.MapUtils;
 
 import org.apache.commons.logging.Log;
 
@@ -67,6 +68,7 @@ public class FavouritesLayer extends OsmandMapLayer implements IContextMenuProvi
 	private OsmandSettings settings;
 	private ContextMenuLayer contextMenuLayer;
 	private boolean showFavorites;
+	private boolean showHiddenParking;
 	private float textScale = 1f;
 	private boolean textVisible;
 	private boolean nightMode;
@@ -140,13 +142,14 @@ public class FavouritesLayer extends OsmandMapLayer implements IContextMenuProvi
 
 		cache.clear();
 		if (hasMapRenderer()) {
-			if (mapActivityInvalidated || mapRendererChanged || nightModeChanged || showFavoritesChanged
+			if (mapActivityInvalidated || invalidated || mapRendererChanged || nightModeChanged || showFavoritesChanged
 					|| favoritesChanged || textScaleChanged || textVisibleChanged
 					|| (customObjectsDelegate != null && customObjectsDelegate.isChanged())) {
 				showFavorites();
 				if (customObjectsDelegate != null) {
 					customObjectsDelegate.acceptChanges();
 				}
+				invalidated = false;
 				mapRendererChanged = false;
 			}
 		} else {
@@ -187,11 +190,11 @@ public class FavouritesLayer extends OsmandMapLayer implements IContextMenuProvi
 		for (FavouritePoint favoritePoint : pointsToDraw) {
 			double lat = favoritePoint.getLatitude();
 			double lon = favoritePoint.getLongitude();
-			if (favoritePoint.isVisible() && favoritePoint != contextMenuLayer.getMoveableObject()
+			if (isPointVisibleOnMap(favoritePoint) && favoritePoint != contextMenuLayer.getMoveableObject()
 					&& lat >= latLonBounds.bottom && lat <= latLonBounds.top
 					&& lon >= latLonBounds.left && lon <= latLonBounds.right) {
 				MapMarker marker = null;
-				if (synced) {
+				if (isSyncedPoint(favoritePoint, synced)) {
 					marker = mapMarkersHelper.getMapMarker(favoritePoint);
 					if (marker == null || marker.history && !view.getSettings().KEEP_PASSED_MARKERS_ON_MAP.get()) {
 						continue;
@@ -226,6 +229,38 @@ public class FavouritesLayer extends OsmandMapLayer implements IContextMenuProvi
 			drawBigPoint(canvas, favoritePoint, x, y, pair.second, textScale);
 		}
 
+	}
+
+	/**
+	 * Set by the Parking position plugin from updateLayers(): true while the plugin is active.
+	 */
+	public void setShowHiddenParking(boolean showHiddenParking) {
+		if (this.showHiddenParking != showHiddenParking) {
+			this.showHiddenParking = showHiddenParking;
+			invalidated = true;
+		}
+	}
+
+	/**
+	 * The parking favorite stays on the map while the Parking position plugin is active,
+	 * even if its folder is hidden. Other points follow the visibility of their folder.
+	 */
+	private boolean isPointVisibleOnMap(@NonNull FavouritePoint point) {
+		return point.isVisible() || showHiddenParking && point.getSpecialPointType() == SpecialPointType.PARKING;
+	}
+
+	public boolean hasPointOnMapAt(@NonNull LatLon latLon) {
+		for (FavouritePoint point : favouritesHelper.getFavouritePoints()) {
+			if (isPointVisibleOnMap(point) && MapUtils.areLatLonEqual(latLon, point.getLatitude(), point.getLongitude())) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private boolean isSyncedPoint(@NonNull FavouritePoint point, boolean synced) {
+		// A hidden synced folder has no markers, so the parking point shown despite it is drawn as a plain favorite
+		return synced && point.isVisible();
 	}
 
 	private boolean isSynced(@NonNull FavoriteGroup group) {
@@ -293,29 +328,41 @@ public class FavouritesLayer extends OsmandMapLayer implements IContextMenuProvi
 			return;
 		}
 		clearFavorites();
-		float textScale = getTextScale();
-		favoritesMapLayerProvider = new FavoritesTileProvider(getContext(), getPointsOrder(), isTextVisible(),
-				getTextStyle(textScale), view.getDensity());
-
-		if (customObjectsDelegate != null) {
-			List<FavouritePoint> points = customObjectsDelegate.getMapObjects();
-			showFavoritePoints(textScale, false, points);
-			favoritesMapLayerProvider.drawSymbols(mapRenderer);
-		} else if (settings.SHOW_FAVORITES.get() && favouritesHelper.isFavoritesLoaded()) {
-			for (FavoriteGroup group : getFavoriteGroups()) {
-				boolean synced = isSynced(group);
-				List<FavouritePoint> points = new ArrayList<>(group.getPoints());
-				showFavoritePoints(textScale, synced, points);
-			}
+		favoritesMapLayerProvider = createFavoritesProvider(nightMode, 1f);
+		if (favoritesMapLayerProvider != null) {
 			favoritesMapLayerProvider.drawSymbols(mapRenderer);
 		}
 	}
 
-	private void showFavoritePoints(float textScale, boolean synced, List<FavouritePoint> points) {
+	/**
+	 * OpenGL. Creates the provider of the favorites: for this layer, or for a map on another screen, whose
+	 * icons and captions are {@code scale} times as large. Null when the favorites are not shown.
+	 */
+	@Nullable
+	public FavoritesTileProvider createFavoritesProvider(boolean nightMode, float scale) {
+		float textScale = getTextScale() * scale;
+		float density = view.getDensity();
+		TextRasterizer.Style textStyle = MapTextLayer.getTextStyle(getContext(), nightMode, textScale, density);
+		FavoritesTileProvider provider = new FavoritesTileProvider(getContext(), getPointsOrder(), isTextVisible(),
+				textStyle, density * scale);
+		if (customObjectsDelegate != null) {
+			showFavoritePoints(provider, textScale, false, customObjectsDelegate.getMapObjects());
+		} else if (settings.SHOW_FAVORITES.get() && favouritesHelper.isFavoritesLoaded()) {
+			for (FavoriteGroup group : getFavoriteGroups()) {
+				showFavoritePoints(provider, textScale, isSynced(group), new ArrayList<>(group.getPoints()));
+			}
+		} else {
+			return null;
+		}
+		return provider;
+	}
+
+	private void showFavoritePoints(@NonNull FavoritesTileProvider provider, float textScale, boolean synced,
+	                                @NonNull List<FavouritePoint> points) {
 		for (FavouritePoint favoritePoint : points) {
-			if (favoritePoint.isVisible() && favoritePoint != contextMenuLayer.getMoveableObject()) {
+			if (isPointVisibleOnMap(favoritePoint) && favoritePoint != contextMenuLayer.getMoveableObject()) {
 				MapMarker marker = null;
-				if (synced) {
+				if (isSyncedPoint(favoritePoint, synced)) {
 					marker = mapMarkersHelper.getMapMarker(favoritePoint);
 					if (marker == null || marker.history && !view.getSettings().KEEP_PASSED_MARKERS_ON_MAP.get()) {
 						continue;
@@ -327,13 +374,9 @@ public class FavouritesLayer extends OsmandMapLayer implements IContextMenuProvi
 				} else {
 					color = favouritesHelper.getColorWithCategory(favoritePoint, defaultColor);
 				}
-				favoritesMapLayerProvider.addToData(favoritePoint, color, true, marker != null, textScale);
+				provider.addToData(favoritePoint, color, true, marker != null, textScale);
 			}
 		}
-	}
-
-	private TextRasterizer.Style getTextStyle(float textScale) {
-		return MapTextLayer.getTextStyle(getContext(), nightMode, textScale, view.getDensity());
 	}
 
 	public void clearFavorites() {
@@ -368,7 +411,7 @@ public class FavouritesLayer extends OsmandMapLayer implements IContextMenuProvi
 		}
 
 		for (FavouritePoint favouritePoint : favouritePoints) {
-			if (!favouritePoint.isVisible()) {
+			if (!isPointVisibleOnMap(favouritePoint)) {
 				continue;
 			}
 

@@ -15,6 +15,7 @@ import androidx.preference.Preference;
 import androidx.preference.PreferenceViewHolder;
 import androidx.preference.SwitchPreferenceCompat;
 
+import net.osmand.core.android.MapRendererView;
 import net.osmand.plus.R;
 import net.osmand.plus.activities.RestartActivity;
 import net.osmand.plus.dialogs.LocationSourceBottomSheet;
@@ -54,6 +55,7 @@ public class GlobalSettingsFragment extends BaseSettingsFragment
 		setupDefaultAppModePref();
 		setupPreferredLocalePref();
 		setupMapRenderingEnginePref();
+		setupBatterySavingModePref();
 		setupExternalStorageDirPref();
 		setupMediaStoragePref();
 
@@ -139,6 +141,8 @@ public class GlobalSettingsFragment extends BaseSettingsFragment
 			return false;
 		} else if (prefId.equals(settings.AUTO_BACKUP_ENABLED.getId())) {
 			BackupManager.dataChanged(app.getPackageName());
+		} else if (prefId.equals(settings.BATTERY_SAVING_MODE.getId()) && newValue instanceof Boolean) {
+			updateSymbolsFade((Boolean) newValue);
 		}
 		return super.onPreferenceChange(preference, newValue);
 	}
@@ -162,6 +166,8 @@ public class GlobalSettingsFragment extends BaseSettingsFragment
 			setupLocationSourcePref();
 		} else if (prefId.equals(settings.AUTO_BACKUP_ENABLED.getId())) {
 			BackupManager.dataChanged(app.getPackageName());
+		} else if (prefId.equals(settings.BATTERY_SAVING_MODE.getId())) {
+			updateSymbolsFade(settings.BATTERY_SAVING_MODE.get());
 		}
 	}
 
@@ -190,7 +196,10 @@ public class GlobalSettingsFragment extends BaseSettingsFragment
 				LocationSourceBottomSheet.showInstance(manager, this);
 			}
 		} else if (prefId.equals(MAP_RENDERING_ENGINE_ID)) {
-			new MapRenderingEngineDialog(app, getActivity()).showDialog(this::setupMapRenderingEnginePref);
+			new MapRenderingEngineDialog(app, getActivity()).showDialog(() -> {
+				setupMapRenderingEnginePref();
+				setupBatterySavingModePref();
+			});
 		}
 
 		return super.onPreferenceClick(preference);
@@ -261,8 +270,23 @@ public class GlobalSettingsFragment extends BaseSettingsFragment
 	private void setupMapRenderingEnginePref() {
 		Preference preference = findPreference(MAP_RENDERING_ENGINE_ID);
 		preference.setIcon(getContentIcon(R.drawable.ic_map));
-		preference.setSummary(settings.USE_OPENGL_RENDER.get() ? R.string.map_rendering_engine_v2 : R.string.map_rendering_engine_v1);
+		preference.setSummary(settings.isOpenGlRendererEnabled() ? R.string.map_rendering_engine_v2 : R.string.map_rendering_engine_v1);
 		//preference.setVisible(Version.isOpenGlAvailable(app));
+	}
+
+	private void updateSymbolsFade(boolean batterySavingMode) {
+		MapRendererView mapRenderer = app.getOsmandMap().getMapView().getMapRenderer();
+		if (mapRenderer != null) {
+			mapRenderer.setSymbolsFade(batterySavingMode ? 0 : 300, -1);
+		}
+	}
+
+	private void setupBatterySavingModePref() {
+		SwitchPreferenceEx preference = requirePreference(settings.BATTERY_SAVING_MODE.getId());
+		preference.setIcon(getPersistentPrefIcon(R.drawable.ic_action_battery));
+		preference.setDescription(R.string.battery_saving_mode_descr);
+		// only the OpenGL (version 2) renderer limits its frame rate
+		preference.setVisible(settings.isOpenGlRendererEnabled());
 	}
 
 	private void setupSendAnonymousDataPref() {
@@ -340,5 +364,10 @@ public class GlobalSettingsFragment extends BaseSettingsFragment
 			settings.setPreference(settings.DEFAULT_APPLICATION_MODE.getId(), value);
 		}
 		setupDefaultAppModePref();
+	}
+
+	@Override
+	public String getAnalyticsScreen() {
+		return "global_settings";
 	}
 }

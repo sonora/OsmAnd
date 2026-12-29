@@ -159,7 +159,7 @@ public abstract class MultiColoringGeometryWay<C extends MultiColoringGeometryWa
 
 			RouteColorize colorize = new RouteColorize(gpxFile, null, colorizationType, colorPalette, 0, fixedValues);
 			List<RouteColorizationPoint> points = colorize.getResult();
-			updateWay(new GradientGeometryWayProvider(colorize, points, null), createGradientStyles(points), tb);
+			updateWay(new GradientGeometryWayProvider(colorize, points, null, locations), createGradientStyles(points), tb);
 		}
 	}
 
@@ -172,6 +172,7 @@ public abstract class MultiColoringGeometryWay<C extends MultiColoringGeometryWa
 			GeometryGradientWayStyle<?> style = getGradientWayStyle();
 			style.currColor = points.get(i).getPrimaryColor();
 			style.nextColor = points.get(i + 1).getPrimaryColor();
+			style.dashPattern = dashPattern;
 			styleMap.put(i, style);
 			updateTrack3DStyle(style, track3DStyle);
 		}
@@ -192,6 +193,7 @@ public abstract class MultiColoringGeometryWay<C extends MultiColoringGeometryWa
 			style.nextColor = nextPoint.getPrimaryColor();
 			style.currOutlineColor = currentPoint.getSecondaryColor();
 			style.nextOutlineColor = nextPoint.getSecondaryColor();
+			style.dashPattern = dashPattern;
 
 			styleMap.put(i, style);
 			updateTrack3DStyle(style, track3DStyle);
